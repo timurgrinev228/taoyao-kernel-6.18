@@ -2,7 +2,6 @@
 
 [![CI](https://github.com/timurgrinev228/taoyao-kernel-6.18/actions/workflows/build.yml/badge.svg?branch=linux-6.18)](https://github.com/timurgrinev228/taoyao-kernel-6.18/actions/workflows/build.yml)
 [![License: GPL-2.0-only](https://img.shields.io/badge/License-GPL--2.0--only-blue.svg)](COPYING)
-[![Support on Boosty](https://img.shields.io/badge/Boosty-Support%20Development-f15f2c?logo=boosty&logoColor=white)](https://boosty.to/meru_ii)
 
 Linux `6.18` (`android17-6.18` GKI LTS) kernel source tree for **Xiaomi 12 Lite (`taoyao`, Qualcomm Snapdragon 778G / SM7325 / `yupik`)**, engineered to boot and run unmodified `LA.UM.9.14` (`msm-5.4`) vendor userspace across Stock HyperOS/MIUI, HyperOS derivatives, and AOSP distributions.
 
@@ -34,20 +33,14 @@ Xiaomi 12 Lite ships a frozen `msm-5.4` vendor partition (`super` / `vendor` / `
 
 Release archives are built in two variants:
 
-- **`taoyao-6.12-vX.Y.zip`**: Built with integrated **SukiSU-Nova** (`CONFIG_KSU=y`). Intended for setups without Magisk/APatch in `boot`.
-- **`taoyao-6.12-vX.Y-noksu.zip`**: Clean GKI kernel without KernelSU. Recommended for unrooted installations or setups using **Magisk** / **APatch** (existing Magisk ramdisk patches in `boot` are preserved automatically during installation).
-
-Verified across:
-- **Stock Xiaomi HyperOS & MIUI** (`EROFS` / `EXT4` `super`, `mi_ext` overlays)
-- **HyperOS-based custom distributions** (Greeshan, Xiaomi.eu, and regional ports)
-- **AOSP distributions** (LineageOS, Evolution X, crDroid, PixelOS, AOSPA)
-
+- **`taoyao-6.18-vX.Y.zip`**: Built with integrated **SukiSU-Nova** (`CONFIG_KSU=y`). Intended for setups without Magisk/APatch in `boot`.
+- **`taoyao-6.18-vX.Y-noksu.zip`**: Clean GKI kernel without KernelSU. Recommended for unrooted installations or setups using **Magisk** / **APatch** (existing Magisk ramdisk patches in `boot` are preserved automatically during installation).
 ### Installation & Rollback
 
 Flash the package via **OrangeFox**, **TWRP**, `adb sideload`, or a root kernel flasher. The transactional installer in [`anykernel/`](anykernel/) performs all image repacking in RAM prior to writing flash storage:
 
 1. Verifies hardware identity (`taoyao`), unlocked bootloader state, active/pending Virtual A/B GPT slot flags, and ROM/ramdisk consistency across `boot`, `vendor_boot`, and `dtbo`.
-2. Creates a sector-verified backup of the current `boot`, `vendor_boot`, and `dtbo` partitions alongside a standalone recovery rollback package (`taoyao-restore-<timestamp>_<slot>.zip`) under `/sdcard/taoyao-6.12-backup/`.
+2. Creates a sector-verified backup of the current `boot`, `vendor_boot`, and `dtbo` partitions alongside a standalone recovery rollback package (`taoyao-restore-<timestamp>_<slot>.zip`) under `/sdcard/taoyao-6.18-backup/`.
 3. Writes `vendor_boot`, `boot`, and `dtbo` sequentially with full `SHA-256` readback verification, rolling back automatically if any partition write fails.
 
 ## Building from Source
@@ -79,10 +72,6 @@ Primary build outputs:
 - Base SoC DTB (`vendor_boot`): `out/arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dtb`
 - Board DTBO (`dtbo`): `out/arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtbo`
 - First-stage `vendor_boot` module resolver: [`scripts/gen_vendor_boot_modules.py`](scripts/gen_vendor_boot_modules.py)
-
-## Support Development
-
-If this project is useful to your daily driver or ROM trees, you can support ongoing maintenance, hardware testing, and future LTS rebases .
 
 ## License
 
