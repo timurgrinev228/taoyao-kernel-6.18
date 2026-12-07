@@ -1,10 +1,10 @@
-# Linux 6.12 LTS for Xiaomi 12 Lite (`taoyao`)
+# Linux 6.18 LTS for Xiaomi 12 Lite (`taoyao`)
 
-[![CI](https://github.com/Meddax/taoyao-kernel-6.12/actions/workflows/build.yml/badge.svg?branch=linux-6.12)](https://github.com/Meddax/taoyao-kernel-6.12/actions/workflows/build.yml)
+[![CI](https://github.com/timurgrinev228/taoyao-kernel-6.18/actions/workflows/build.yml/badge.svg?branch=linux-6.18)](https://github.com/timurgrinev228/taoyao-kernel-6.18/actions/workflows/build.yml)
 [![License: GPL-2.0-only](https://img.shields.io/badge/License-GPL--2.0--only-blue.svg)](COPYING)
 [![Support on Boosty](https://img.shields.io/badge/Boosty-Support%20Development-f15f2c?logo=boosty&logoColor=white)](https://boosty.to/meru_ii)
 
-Linux `6.12` (`android16-6.12` GKI LTS) kernel source tree for **Xiaomi 12 Lite (`taoyao`, Qualcomm Snapdragon 778G / SM7325 / `yupik`)**, engineered to boot and run unmodified `LA.UM.9.14` (`msm-5.4`) vendor userspace across Stock HyperOS/MIUI, HyperOS derivatives, and AOSP distributions.
+Linux `6.18` (`android17-6.18` GKI LTS) kernel source tree for **Xiaomi 12 Lite (`taoyao`, Qualcomm Snapdragon 778G / SM7325 / `yupik`)**, engineered to boot and run unmodified `LA.UM.9.14` (`msm-5.4`) vendor userspace across Stock HyperOS/MIUI, HyperOS derivatives, and AOSP distributions.
 
 ## Platform & Subsystem Matrix
 
@@ -82,9 +82,7 @@ Primary build outputs:
 
 ## Support Development
 
-If this project is useful to your daily driver or ROM trees, you can support ongoing maintenance, hardware testing, and future LTS rebases on Boosty:
-
-- **Boosty**: [https://boosty.to/meru_ii](https://boosty.to/meru_ii)
+If this project is useful to your daily driver or ROM trees, you can support ongoing maintenance, hardware testing, and future LTS rebases .
 
 ## License
 
