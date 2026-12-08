@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: GPL-2.0-only
-name: Build Kernel (taoyao 6.12)
+name: Build Kernel (taoyao 6.18)
 
 on:
   push:
     branches:
-      - linux-6.12
+      - linux-6.18
     tags:
       - 'v[0-9]*'
   pull_request:
     branches:
-      - linux-6.12
+      - linux-6.18
   workflow_dispatch:
     inputs:
       release_version:
-        description: 'Release version X.Y[.Z] (e.g. 0.33 -> taoyao-6.12-v0.33.zip)'
+        description: 'Release version X.Y[.Z] (e.g. 0.33 -> taoyao-6.18-v0.33.zip)'
         required: true
         default: '0.33'
         type: string
@@ -55,7 +55,7 @@ env:
   DEFAULT_KSU_SHA: 1439545f12bffe0263690ba862139b70ee5f20cf
   BINDGEN_VERSION: 0.69.5
   PAHOLE_TAG: v1.30
-  RUST_FALLBACK: 1.82.0
+  RUST_FALLBACK: 1.91.1
 
 jobs:
   build:
@@ -277,7 +277,7 @@ jobs:
           if [ ! -x "$TC_CLANG/bin/clang" ]; then
             CLANG_OK=0
             TMP_CL=$(mktemp -d "${RUNNER_TEMP}/clang.XXXXXX")
-            for ref in main-kernel-2025 android16-release main; do
+            for ref in main-kernel-2025 android17-release android16-release main; do
               for attempt in 1 2 3; do
                 rm -rf "$TMP_CL/git" "$TC_CLANG.tmp"
                 if git clone -q --depth=1 --filter=blob:none --no-checkout --branch "$ref" \
@@ -325,7 +325,7 @@ jobs:
           else
             RV_BASE="${RUSTC_VER%.p*}"
             TMP_RS=$(mktemp -d "${RUNNER_TEMP}/rust.XXXXXX")
-            for ref in main-kernel-2025 main; do
+            for ref in main-kernel-2025 android17-release android16-release main; do
               for v in "$RUSTC_VER" "$RV_BASE"; do
                 for attempt in 1 2; do
                   rm -rf "$TMP_RS/git"
@@ -426,9 +426,9 @@ jobs:
             --cpp clang
           PYTHONDONTWRITEBYTECODE=1 UAPICHECK_CC=clang python3 scripts/checks/uapicheck/uapicheck.py check \
             --tree . --config "arch/arm64/configs/$DEFCONFIG" --github
-          if git fetch -q --depth=1 origin refs/tags/android16-6.12.96_r00:refs/tags/android16-6.12.96_r00 2>/dev/null; then
+          if git cat-file -e 330a726b71eb35d1988b2a237d7c9b23b3c8cac5^{commit} 2>/dev/null; then
             PYTHONDONTWRITEBYTECODE=1 UAPICHECK_CC=clang python3 scripts/checks/uapicheck/uapicheck.py same \
-              --tree . --base-rev android16-6.12.96_r00 \
+              --tree . --base-rev 330a726b71eb35d1988b2a237d7c9b23b3c8cac5 \
               --config arch/arm64/configs/gki_defconfig --github
           fi
 
@@ -695,7 +695,7 @@ jobs:
             printf 'version %s, commit %s\n' "$REL_VER" "$GIT_SHA12"
           } > "$STAGE/ak3/version"
 
-          ZIPNAME="taoyao-6.12-v${REL_VER}${KSU_SUFFIX}.zip"
+          ZIPNAME="taoyao-6.18-v${REL_VER}${KSU_SUFFIX}.zip"
           (cd "$STAGE/ak3" && zip -r9q "$GITHUB_WORKSPACE/$ZIPNAME" .)
           sha256sum "$ZIPNAME" | tee "$ZIPNAME.sha256"
 
@@ -755,7 +755,7 @@ jobs:
       - name: Download flashable archives
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: kernel-taoyao-6.12-*
+          pattern: kernel-taoyao-6.18-*
           merge-multiple: true
           path: dist
 
@@ -780,8 +780,8 @@ jobs:
           KSU_SHORT="${DEFAULT_KSU_SHA:0:8}"
 
           cd dist
-          ZIP_NOKSU="taoyao-6.12-v${REL_VER}-noksu.zip"
-          ZIP_STD="taoyao-6.12-v${REL_VER}.zip"
+          ZIP_NOKSU="taoyao-6.18-v${REL_VER}-noksu.zip"
+          ZIP_STD="taoyao-6.18-v${REL_VER}.zip"
           for f in "$ZIP_NOKSU" "${ZIP_NOKSU}.sha256" "$ZIP_STD" "${ZIP_STD}.sha256"; do
             if [ ! -s "$f" ]; then
               echo "Missing expected release asset: $f" >&2
@@ -799,7 +799,7 @@ jobs:
 
           NOTES_FILE=$(mktemp)
           {
-            printf 'Linux `%s` (`android16-6.12` GKI LTS) release for **Xiaomi 12 Lite (`taoyao` / SM7325)** targeting unmodified `LA.UM.9.14` vendor userspace.\n\n' "$KVER"
+            printf 'Linux `%s` (`android17-6.18` GKI LTS) release for **Xiaomi 12 Lite (`taoyao` / SM7325)** targeting unmodified `LA.UM.9.14` vendor userspace.\n\n' "$KVER"
             printf '### Package Variants\n'
             printf -- '- **`%s`** — Clean GKI build without KernelSU. Recommended for unrooted setups or installations using **Magisk** / **APatch** (existing Magisk `boot` ramdisk patches are preserved automatically).\n' "$ZIP_NOKSU"
             printf -- '- **`%s`** — Built with integrated **SukiSU-Nova** (`%s`). Do not combine simultaneously with Magisk in `boot`.\n\n' "$ZIP_STD" "$KSU_SHORT"

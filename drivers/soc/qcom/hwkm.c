@@ -1436,7 +1436,7 @@ static int qcom_hwkm_program_key_v1(const struct ice_mmio_data *mmio_data,
 			return -EINVAL;
 		}
 		cmd_unwrap.unwrap.sz = key->size;
-		memcpy(cmd_unwrap.unwrap.wkb, key->raw,
+		memcpy(cmd_unwrap.unwrap.wkb, key->bytes,
 				cmd_unwrap.unwrap.sz);
 	} else {
 		if (key->size <= RAW_SECRET_SIZE ||
@@ -1446,7 +1446,7 @@ static int qcom_hwkm_program_key_v1(const struct ice_mmio_data *mmio_data,
 			return -EINVAL;
 		}
 		cmd_unwrap.unwrap.sz = (key->size) - RAW_SECRET_SIZE;
-		memcpy(cmd_unwrap.unwrap.wkb, (key->raw) + RAW_SECRET_SIZE,
+		memcpy(cmd_unwrap.unwrap.wkb, (key->bytes) + RAW_SECRET_SIZE,
 				cmd_unwrap.unwrap.sz);
 	}
 

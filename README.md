@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/timurgrinev228/taoyao-kernel-6.18/actions/workflows/build.yml/badge.svg?branch=linux-6.18)](https://github.com/timurgrinev228/taoyao-kernel-6.18/actions/workflows/build.yml)
 [![License: GPL-2.0-only](https://img.shields.io/badge/License-GPL--2.0--only-blue.svg)](COPYING)
+[![Support on Boosty](https://img.shields.io/badge/Boosty-Support%20Development-f15f2c?logo=boosty&logoColor=white)](https://boosty.to/meru_ii)
 
 Linux `6.18` (`android17-6.18` GKI LTS) kernel source tree for **Xiaomi 12 Lite (`taoyao`, Qualcomm Snapdragon 778G / SM7325 / `yupik`)**, engineered to boot and run unmodified `LA.UM.9.14` (`msm-5.4`) vendor userspace across Stock HyperOS/MIUI, HyperOS derivatives, and AOSP distributions.
 
@@ -24,7 +25,7 @@ Xiaomi 12 Lite ships a frozen `msm-5.4` vendor partition (`super` / `vendor` / `
 
 - **Memory Allocation & IOMMU (`drivers/staging/android/ion`, `drivers/iommu`)**: Retains `/dev/ion` and MSM heap IDs expected by `gralloc`, CamX, and Codec2 while keeping `/dev/dma_heap/system` disabled so legacy multimedia HALs do not diverge onto incompatible allocation paths. Preserves hardware `IOMMU_CACHE` coherency and `LLCC` system cache attributes.
 - **Charging & Thermal Telemetry (`drivers/power/supply/qti_battery_charger.c`, `drivers/thermal`)**: Implements the `taoyao` PMIC GLink property map, USB-PD Unstructured VDM (`SVID 0x2717`) state machine for `/vendor/bin/batterysecret`, active E-marked cable `DR_Swap` handling, and `/sys/class/thermal/thermal_message` (`sconfig`, `boost`, `screen_state`, persistent `cdev` floor voting) for `mi_thermald`. See [`Documentation/ABI/testing/sysfs-class-qcom-battery`](Documentation/ABI/testing/sysfs-class-qcom-battery).
-- **PowerHAL Interconnect Bridge (`drivers/soc/qcom/dcvs/taoyao_perf_compat.c`)**: Exposes the `msm-5.4` `bw_hwmon` devfreq nodes (`soc:qcom,cpu-cpu-llcc-bw`, `soc:qcom,cpu-llcc-ddr-bw`) and legacy WALT sysctl knobs written by vendor `perfhal`, translating bandwidth and boost requests into Linux `6.12` `qcom-dcvs` votes and CPU PM-QoS constraints.
+- **PowerHAL Interconnect Bridge (`drivers/soc/qcom/dcvs/taoyao_perf_compat.c`)**: Exposes the `msm-5.4` `bw_hwmon` devfreq nodes (`soc:qcom,cpu-cpu-llcc-bw`, `soc:qcom,cpu-llcc-ddr-bw`) and legacy WALT sysctl knobs written by vendor `perfhal`, translating bandwidth and boost requests into Linux `6.18` `qcom-dcvs` votes and CPU PM-QoS constraints.
 - **Dual-Layout IPAv3 & Audio FE Mapping (`techpack/dataipa`, `techpack/audio`)**: Supports both stock MIUI 13 (`ipam.uapi_stock=1`) and HyperOS / AOSP (`ipam.uapi_stock=0`) `/dev/ipa` ioctl layouts, as well as `lahaina-yupikidp-snd-card` front-end PCM numbering (`machine_dlkm.fe_num_stock`).
 - **SDE DRM & Xiaomi Display Feature (`techpack/display`)**: Translates `msm-5.4` color-processing DRM properties and 32/64-bit `/dev/mi_display/disp_feature` ioctls (`LHBM`, DC dimming, AOD doze states). See [`Documentation/ABI/testing/sysfs-class-mi-display`](Documentation/ABI/testing/sysfs-class-mi-display).
 - **Ashmem & Cgroup v1/v2 Coexistence**: Enables Rust `CONFIG_ASHMEM` for 5.4 `libcutils` clients alongside `MEMCG_V1` / `CPUSETS_V1` controllers required by vendor `cgroups.json` profiles.
@@ -35,6 +36,12 @@ Release archives are built in two variants:
 
 - **`taoyao-6.18-vX.Y.zip`**: Built with integrated **SukiSU-Nova** (`CONFIG_KSU=y`). Intended for setups without Magisk/APatch in `boot`.
 - **`taoyao-6.18-vX.Y-noksu.zip`**: Clean GKI kernel without KernelSU. Recommended for unrooted installations or setups using **Magisk** / **APatch** (existing Magisk ramdisk patches in `boot` are preserved automatically during installation).
+
+Verified across:
+- **Stock Xiaomi HyperOS & MIUI** (`EROFS` / `EXT4` `super`, `mi_ext` overlays)
+- **HyperOS-based custom distributions** (Greeshan, Xiaomi.eu, and regional ports)
+- **AOSP distributions** (LineageOS, Evolution X, crDroid, PixelOS, AOSPA)
+
 ### Installation & Rollback
 
 Flash the package via **OrangeFox**, **TWRP**, `adb sideload`, or a root kernel flasher. The transactional installer in [`anykernel/`](anykernel/) performs all image repacking in RAM prior to writing flash storage:
@@ -72,6 +79,10 @@ Primary build outputs:
 - Base SoC DTB (`vendor_boot`): `out/arch/arm64/boot/dts/vendor/qcom/yupik-taoyao.dtb`
 - Board DTBO (`dtbo`): `out/arch/arm64/boot/dts/vendor/qcom/taoyao-sm7325-overlay.dtbo`
 - First-stage `vendor_boot` module resolver: [`scripts/gen_vendor_boot_modules.py`](scripts/gen_vendor_boot_modules.py)
+
+## Support Development
+
+If this project is useful to your daily driver or ROM trees, you can support ongoing maintenance, hardware testing, and future LTS rebases .
 
 ## License
 

@@ -224,10 +224,7 @@ static inline bool cass_fits(unsigned long util, int cpu)
 
 static inline unsigned int cass_nr_runnable(const struct rq *rq)
 {
-	unsigned int nr = READ_ONCE(rq->nr_running);
-	unsigned int delayed = READ_ONCE(rq->cfs.h_nr_delayed);
-
-	return nr > delayed ? nr - delayed : 0;
+	return READ_ONCE(rq->cfs.h_nr_runnable);
 }
 
 static inline bool cass_idle_cpu(int cpu, struct task_struct *p)
@@ -240,7 +237,7 @@ static inline bool cass_idle_cpu(int cpu, struct task_struct *p)
 
 	/* A runqueue with only SCHED_IDLE tasks counts as idle for a normal task */
 	runnable = cass_nr_runnable(rq);
-	return runnable && runnable == READ_ONCE(rq->cfs.idle_h_nr_running) &&
+	return runnable && runnable == READ_ONCE(rq->cfs.h_nr_idle) &&
 	       !task_has_idle_policy(p);
 }
 

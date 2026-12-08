@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (c) 2022-2024 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #define pr_fmt(fmt) "gunyah_vm_mgr: " fmt
@@ -19,14 +19,14 @@
 #include "vm_mgr.h"
 
 #define GUNYAH_VM_ADDRSPACE_LABEL 0
-// "To" extent for memory private to guest
-#define GUNYAH_VM_MEM_EXTENT_GUEST_PRIVATE_LABEL 0
+// "To" extent for main memory of the guest
+#define GUNYAH_VM_MEM_EXTENT_GUEST_PAGED_LABEL 0
 // "From" extent for memory shared with guest
-#define GUNYAH_VM_MEM_EXTENT_HOST_SHARED_LABEL 1
-// "To" extent for memory shared with the guest
-#define GUNYAH_VM_MEM_EXTENT_GUEST_SHARED_LABEL 3
+#define GUNYAH_VM_MEM_EXTENT_HOST_UNPROTECTED_LABEL 1
 // "From" extent for memory private to guest
-#define GUNYAH_VM_MEM_EXTENT_HOST_PRIVATE_LABEL 2
+#define GUNYAH_VM_MEM_EXTENT_HOST_PROTECTED_LABEL 2
+// "To" extent for memory shared with the protected guest
+#define GUNYAH_VM_MEM_EXTENT_GUEST_PROTECTED_SHARED_LABEL 3
 
 #define BOOT_CONTEXT_REG_MASK	GUNYAH_VM_BOOT_CONTEXT_REG(0xff, 0xff)
 
@@ -172,7 +172,7 @@ static int gunyah_generic_pre_vm_start(struct gunyah_vm *ghvm)
 	return ret;
 }
 
-void gunyah_generic_vm_start_fail(struct gunyah_vm *ghvm)
+static void gunyah_generic_vm_start_fail(struct gunyah_vm *ghvm)
 {
 	/**
 	 * need to rollback parcel_to_paged because RM is still
@@ -364,10 +364,14 @@ int gunyah_vm_add_resource_ticket(struct gunyah_vm *ghvm,
 	int ret = 0;
 
 	mutex_lock(&ghvm->resources_lock);
+	INIT_LIST_HEAD(&ticket->resources);
+	INIT_LIST_HEAD(&ticket->vm_list);
 	list_for_each_entry(iter, &ghvm->resource_tickets, vm_list) {
 		if (iter->resource_type == ticket->resource_type &&
 		    iter->label == ticket->label) {
-			ret = -EEXIST;
+			dev_warn(ghvm->parent,
+				"Duplicate resource of type %d label %d\n",
+				ticket->resource_type, ticket->label);
 			goto out;
 		}
 	}
@@ -378,7 +382,6 @@ int gunyah_vm_add_resource_ticket(struct gunyah_vm *ghvm,
 	}
 
 	list_add(&ticket->vm_list, &ghvm->resource_tickets);
-	INIT_LIST_HEAD(&ticket->resources);
 
 	list_for_each_entry_safe(ghrsc, rsc_iter, &ghvm->resources, list) {
 		if (ghrsc->type == ticket->resource_type &&
@@ -404,8 +407,10 @@ __gunyah_vm_remove_resource_ticket(struct gunyah_vm *ghvm,
 		list_move(&ghrsc->list, &ghvm->resources);
 	}
 
-	module_put(ticket->owner);
-	list_del(&ticket->vm_list);
+	if (!list_empty(&ticket->vm_list)) {
+		module_put(ticket->owner);
+		list_del(&ticket->vm_list);
+	}
 }
 
 void gunyah_vm_remove_resource_ticket(struct gunyah_vm *ghvm,
@@ -724,14 +729,14 @@ static __must_check struct gunyah_vm *gunyah_vm_alloc(struct gunyah_rm *rm)
 		gunyah_vm_resource_ticket_unpopulate_noop;
 	gunyah_vm_add_resource_ticket(ghvm, &ghvm->addrspace_ticket);
 
-	setup_extent_ticket(ghvm, &ghvm->host_private_extent_ticket,
-			    GUNYAH_VM_MEM_EXTENT_HOST_PRIVATE_LABEL);
-	setup_extent_ticket(ghvm, &ghvm->host_shared_extent_ticket,
-			    GUNYAH_VM_MEM_EXTENT_HOST_SHARED_LABEL);
-	setup_extent_ticket(ghvm, &ghvm->guest_private_extent_ticket,
-			    GUNYAH_VM_MEM_EXTENT_GUEST_PRIVATE_LABEL);
-	setup_extent_ticket(ghvm, &ghvm->guest_shared_extent_ticket,
-			    GUNYAH_VM_MEM_EXTENT_GUEST_SHARED_LABEL);
+	setup_extent_ticket(ghvm, &ghvm->host_protected_extent_ticket,
+			    GUNYAH_VM_MEM_EXTENT_HOST_PROTECTED_LABEL);
+	setup_extent_ticket(ghvm, &ghvm->host_unprotected_extent_ticket,
+			    GUNYAH_VM_MEM_EXTENT_HOST_UNPROTECTED_LABEL);
+	setup_extent_ticket(ghvm, &ghvm->guest_paged_extent_ticket,
+			    GUNYAH_VM_MEM_EXTENT_GUEST_PAGED_LABEL);
+	setup_extent_ticket(ghvm, &ghvm->guest_protected_shared_extent_ticket,
+			    GUNYAH_VM_MEM_EXTENT_GUEST_PROTECTED_SHARED_LABEL);
 
 	ghvm->auth = GUNYAH_RM_VM_AUTH_NONE;
 	ghvm->auth_vm_mgr_ops = &generic_vm_ops;
@@ -828,6 +833,10 @@ static int gunyah_vm_start(struct gunyah_vm *ghvm)
 	gunyah_uevent_notify_change(GUNYAH_EVENT_CREATE_VM, ghvm);
 
 	ret = gunyah_vm_pre_vm_configure(ghvm);
+	if (ret)
+		goto err_dealloc_vmid;
+
+	ret = gunyah_vm_set_protected(ghvm);
 	if (ret)
 		goto err_dealloc_vmid;
 
@@ -1153,10 +1162,10 @@ static void _gunyah_vm_put(struct kref *kref)
 
 	/* clang-format off */
 	gunyah_vm_remove_resource_ticket(ghvm, &ghvm->addrspace_ticket);
-	gunyah_vm_remove_resource_ticket(ghvm, &ghvm->host_shared_extent_ticket);
-	gunyah_vm_remove_resource_ticket(ghvm, &ghvm->host_private_extent_ticket);
-	gunyah_vm_remove_resource_ticket(ghvm, &ghvm->guest_shared_extent_ticket);
-	gunyah_vm_remove_resource_ticket(ghvm, &ghvm->guest_private_extent_ticket);
+	gunyah_vm_remove_resource_ticket(ghvm, &ghvm->host_unprotected_extent_ticket);
+	gunyah_vm_remove_resource_ticket(ghvm, &ghvm->host_protected_extent_ticket);
+	gunyah_vm_remove_resource_ticket(ghvm, &ghvm->guest_protected_shared_extent_ticket);
+	gunyah_vm_remove_resource_ticket(ghvm, &ghvm->guest_paged_extent_ticket);
 	/* clang-format on */
 
 	ret = gunyah_vm_pre_vm_reset(ghvm);

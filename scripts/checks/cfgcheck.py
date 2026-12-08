@@ -53,7 +53,7 @@ TAOYAO = [
     ('DMABUF_HEAPS_SYSTEM', 'n', 'with /dev/dma_heap/system present Codec2 allocates from it instead of ION and video breaks'),
     ('DMABUF_HEAPS_CMA', 'n', 'same as DMABUF_HEAPS_SYSTEM: the 5.4 vendor must keep allocating through ION'),
     ('ASHMEM', 'y', '/dev/ashmem: the 5.4 vendor libcutils uses it (stock ABI)'),
-    ('RUST', 'y', 'android16-6.12 has only the Rust ashmem (and the Rust binder): without RUST, ASHMEM silently goes'),
+    ('RUST', 'y', 'android17-6.18 has only the Rust ashmem (and the Rust binder): without RUST, ASHMEM silently goes'),
     ('STAGING', 'y', 'ION and ashmem live in drivers/staging'),
     ('ANDROID_BINDER_IPC', 'y', 'binder'),
     ('ANDROID_BINDERFS', 'y', 'binderfs: init mounts /dev/binderfs on Android 16'),

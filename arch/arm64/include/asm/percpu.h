@@ -5,20 +5,13 @@
 #ifndef __ASM_PERCPU_H
 #define __ASM_PERCPU_H
 
+#include <linux/build_bug.h>
 #include <linux/preempt.h>
 
 #include <asm/alternative.h>
 #include <asm/cmpxchg.h>
 #include <asm/stack_pointer.h>
 #include <asm/sysreg.h>
-
-static inline void set_my_cpu_offset(unsigned long off)
-{
-	asm volatile(ALTERNATIVE("msr tpidr_el1, %0",
-				 "msr tpidr_el2, %0",
-				 ARM64_HAS_VIRT_HOST_EXTN)
-			:: "r" (off) : "memory");
-}
 
 static inline unsigned long __hyp_my_cpu_offset(void)
 {
@@ -29,7 +22,7 @@ static inline unsigned long __hyp_my_cpu_offset(void)
 	return read_sysreg(tpidr_el2);
 }
 
-static inline unsigned long __kern_my_cpu_offset(void)
+static __always_inline unsigned long __kern_my_cpu_offset(void)
 {
 	unsigned long off;
 
@@ -46,8 +39,18 @@ static inline unsigned long __kern_my_cpu_offset(void)
 	return off;
 }
 
+static inline unsigned long __hyp_mod_per_cpu_offset(unsigned int cpu)
+{
+	BUILD_BUG_ON_MSG(1, "per-cpu variables are not supported in pKVM modules");
+	return 0;
+}
+
 #ifdef __KVM_NVHE_HYPERVISOR__
+#ifdef MODULE
+#define __my_cpu_offset __hyp_mod_per_cpu_offset(0)
+#else
 #define __my_cpu_offset __hyp_my_cpu_offset()
+#endif /* MODULE */
 #else
 #define __my_cpu_offset __kern_my_cpu_offset()
 #endif
@@ -77,7 +80,7 @@ __percpu_##name##_case_##sz(void *ptr, unsigned long val)		\
 	"	stxr" #sfx "\t%w[loop], %" #w "[tmp], %[ptr]\n"		\
 	"	cbnz	%w[loop], 1b",					\
 	/* LSE atomics */						\
-		#op_lse "\t%" #w "[val], %[ptr]\n"			\
+		#op_lse "\t%" #w "[val], %" #w "[tmp], %[ptr]\n"	\
 		__nops(3))						\
 	: [loop] "=&r" (loop), [tmp] "=&r" (tmp),			\
 	  [ptr] "+Q"(*(u##sz *)ptr)					\
@@ -124,9 +127,16 @@ PERCPU_RW_OPS(8)
 PERCPU_RW_OPS(16)
 PERCPU_RW_OPS(32)
 PERCPU_RW_OPS(64)
-PERCPU_OP(add, add, stadd)
-PERCPU_OP(andnot, bic, stclr)
-PERCPU_OP(or, orr, stset)
+
+/*
+ * Use value-returning atomics for CPU-local ops as they are more likely
+ * to execute "near" to the CPU (e.g. in L1$).
+ *
+ * https://lore.kernel.org/r/e7d539ed-ced0-4b96-8ecd-048a5b803b85@paulmck-laptop
+ */
+PERCPU_OP(add, add, ldadd)
+PERCPU_OP(andnot, bic, ldclr)
+PERCPU_OP(or, orr, ldset)
 PERCPU_RET_OP(add, add, ldadd)
 
 #undef PERCPU_RW_OPS
@@ -251,7 +261,11 @@ PERCPU_RET_OP(add, add, ldadd)
 })
 
 #ifdef __KVM_NVHE_HYPERVISOR__
+#ifdef MODULE
+#define  __hyp_per_cpu_offset(cpu) __hyp_mod_per_cpu_offset(cpu)
+#else
 extern unsigned long __hyp_per_cpu_offset(unsigned int cpu);
+#endif /* MODULE */
 #define __per_cpu_offset
 #define per_cpu_offset(cpu)	__hyp_per_cpu_offset((cpu))
 #endif

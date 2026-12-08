@@ -256,11 +256,7 @@ static void msm_smmu_destroy(struct msm_mmu *mmu)
 		domain = iommu_get_domain_for_dev(smmu->client_dev);
 
 		if (domain) {
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0))
-			qcom_iommu_set_fault_handler(domain, NULL, NULL);
-#else
 			iommu_set_fault_handler(domain, NULL, NULL);
-#endif
 		}
 
 		platform_device_unregister(pdev);
@@ -596,13 +592,8 @@ static int msm_smmu_probe(struct platform_device *pdev)
 	dma_set_max_seg_size(client->dev, (unsigned int)DMA_BIT_MASK(32));
 	dma_set_seg_boundary(client->dev, (unsigned long)DMA_BIT_MASK(64));
 
-#if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0))
-	qcom_iommu_set_fault_handler(client->domain,
-			msm_smmu_fault_handler, (void *)client);
-#else
 	iommu_set_fault_handler(client->domain,
 			msm_smmu_fault_handler, (void *)client);
-#endif
 
 	DRM_INFO("Created domain %s, secure=%d\n",
 			domain->label, domain->secure);
@@ -682,5 +673,5 @@ MODULE_DESCRIPTION("MSM SMMU driver");
 #if (KERNEL_VERSION(6, 13, 0) <= LINUX_VERSION_CODE)
 MODULE_IMPORT_NS("DMA_BUF");
 #elif (KERNEL_VERSION(5, 19, 0) <= LINUX_VERSION_CODE)
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");
 #endif

@@ -355,7 +355,6 @@ static void __add_uid_io_stats(struct uid_entry *uid_entry,
 	io_slot->write_bytes += compute_write_bytes(ioac);
 	io_slot->rchar += ioac->rchar;
 	io_slot->wchar += ioac->wchar;
-	io_slot->fsync += ioac->syscfs;
 }
 
 static void add_uid_io_stats(struct uid_entry *uid_entry,
@@ -391,7 +390,6 @@ static void collect_io_stats_uid(uid_t target_uid, struct io_stats *io)
 				io->write_bytes += compute_write_bytes(&t->ioac);
 				io->rchar += t->ioac.rchar;
 				io->wchar += t->ioac.wchar;
-				io->fsync += t->ioac.syscfs;
 			}
 		}
 	}
@@ -425,8 +423,7 @@ static int uid_io_show(struct seq_file *m, void *v)
 				p_io.write_bytes += compute_write_bytes(&t->ioac);
 				p_io.rchar += t->ioac.rchar;
 				p_io.wchar += t->ioac.wchar;
-				p_io.fsync += t->ioac.syscfs;
-			}
+				}
 		}
 
 		lock_uid(uid);

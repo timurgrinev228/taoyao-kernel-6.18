@@ -8,7 +8,7 @@
 #include <asm/module.h>
 
 #include <nvhe/alloc.h>
-#include <nvhe/iommu.h>
+#include <nvhe/arm-smccc.h>
 #include <nvhe/mem_protect.h>
 #include <nvhe/modules.h>
 #include <nvhe/mm.h>
@@ -16,6 +16,7 @@
 #include <nvhe/spinlock.h>
 #include <nvhe/trace.h>
 #include <nvhe/trap_handler.h>
+#include <nvhe/iommu.h>
 
 static void *__pkvm_module_memcpy(void *to, const void *from, size_t count)
 {
@@ -92,7 +93,12 @@ void __pkvm_close_module_registration(void)
 	 */
 }
 
-static void tracing_mod_hyp_printk(u8 fmt_id, u64 a, u64 b, u64 c, u64 d)
+static int __pkvm_module_host_donate_hyp(u64 pfn, u64 nr_pages)
+{
+	return ___pkvm_host_donate_hyp(pfn, nr_pages, true);
+}
+
+static void tracing_mod_hyp_printk(u16 fmt_id, u64 a, u64 b, u64 c, u64 d)
 {
 #ifdef CONFIG_TRACING
 	struct trace_hyp_format___hyp_printk *entry;
@@ -114,35 +120,13 @@ static void tracing_mod_hyp_printk(u8 fmt_id, u64 a, u64 b, u64 c, u64 d)
 #endif
 }
 
-static int host_stage2_enable_lazy_pte(u64 pfn, u64 nr_pages)
-{
-	/*
-	 * Deprecating the lazy PTE functionality as now the
-	 * host can unmap on FF-A lend.
-	 */
-	WARN_ON(1);
-
-	return -EPERM;
-}
-
-static int host_stage2_disable_lazy_pte(u64 pfn, u64 nr_pages)
-{
-	WARN_ON(1);
-
-	return -EPERM;
-}
-
-static int __hyp_smp_processor_id(void)
-{
-	return hyp_smp_processor_id();
-}
-
 #define MAX_MOD_HANDLERS 16
 
 enum mod_handler_type {
 	HOST_FAULT_HANDLER = 0,
 	HOST_SMC_HANDLER,
 	GUEST_SMC_HANDLER,
+	GUEST_ACCEPT_MODULE_OWNED_HANDLER,
 	NUM_MOD_HANDLER_TYPES,
 };
 
@@ -189,11 +173,17 @@ static int __register_host_smc_handler(bool (*cb)(struct user_pt_regs *))
 	return mod_handler_register(HOST_SMC_HANDLER, cb);
 }
 
-static int __register_guest_smc_handler(bool (*cb)(struct arm_smccc_1_2_regs *regs,
+static int __register_guest_smc_handler(enum pkvm_smc_handler_ret (*cb)(struct arm_smccc_1_2_regs *regs,
 						   struct arm_smccc_1_2_regs *res,
 						   pkvm_handle_t handle))
 {
 	return mod_handler_register(GUEST_SMC_HANDLER, cb);
+}
+
+static int __register_guest_accept_module_owned_handler(int (*cb)(u64 phys, u64 ipa, u64 size,
+								  pkvm_handle_t handle))
+{
+	return mod_handler_register(GUEST_ACCEPT_MODULE_OWNED_HANDLER, cb);
 }
 
 bool module_handle_host_perm_fault(struct user_pt_regs *regs, u64 esr, u64 addr)
@@ -222,19 +212,27 @@ bool module_handle_host_smc(struct user_pt_regs *regs)
 	return false;
 }
 
-bool module_handle_guest_smc(struct arm_smccc_1_2_regs *regs, struct arm_smccc_1_2_regs *res,
-			     pkvm_handle_t handle)
+enum pkvm_smc_handler_ret
+module_handle_guest_smc(struct arm_smccc_1_2_regs *regs, struct arm_smccc_1_2_regs *res,
+			pkvm_handle_t handle)
 {
-	bool (*cb)(struct arm_smccc_1_2_regs *regs, struct arm_smccc_1_2_regs *res,
+	enum pkvm_smc_handler_ret (*cb)(struct arm_smccc_1_2_regs *regs, struct arm_smccc_1_2_regs *res,
 		   pkvm_handle_t handle);
+	enum pkvm_smc_handler_ret ret;
 	int i;
 
 	for_each_mod_handler(GUEST_SMC_HANDLER, cb, i) {
-		if (cb(regs, res, handle))
-			return true;
+		ret = cb(regs, res, handle);
+		if (ret != GUEST_SMC_NOT_HANDLED)
+			return ret;
 	}
 
-	return false;
+	return GUEST_SMC_NOT_HANDLED;
+}
+
+static int __hyp_smp_processor_id(void)
+{
+	return hyp_smp_processor_id();
 }
 
 static const struct pkvm_module_trng_ops *module_guest_trng_ops;
@@ -273,29 +271,24 @@ u64 module_get_guest_trng_rng(u64 *entropy, int nbits)
 	return ops->trng_rnd64(entropy, nbits);
 }
 
-int module_map_module_page(u64 pfn, void *va, enum kvm_pgtable_prot prot,
-			   bool is_protected)
+int module_guest_accept_module_owned_share(u64 phys, u64 ipa, u64 size, struct pkvm_hyp_vm *vm)
 {
-	return __pkvm_map_module_pages(pfn, va, 1, prot, is_protected);
-}
+	int (*cb)(u64 phys, u64 ipa, u64 size, pkvm_handle_t handle);
+	int i;
 
-int module_map_module_pages(u64 pfn, void *va, u64 nr_pages, enum kvm_pgtable_prot prot,
-			   bool is_protected)
-{
-	return __pkvm_map_module_pages(pfn, va, nr_pages, prot, is_protected);
-}
+	for_each_mod_handler(GUEST_ACCEPT_MODULE_OWNED_HANDLER, cb, i) {
+		if (!cb(phys, ipa, size, vm->kvm.arch.pkvm.handle))
+			return 0;
+	}
 
-int module_unmap_module_pages(u64 pfn, void *va, u64 nr_pages)
-{
-	return __pkvm_unmap_module_pages(pfn, va, nr_pages);
+	return -EPERM;
 }
 
 const struct pkvm_module_ops module_ops = {
 	.create_private_mapping = __pkvm_create_private_mapping,
 	.alloc_module_va = __pkvm_alloc_module_va,
-	.map_module_page = module_map_module_page,
-	.map_module_pages = module_map_module_pages,
-	.unmap_module_pages = module_unmap_module_pages,
+	.map_module_pages = __pkvm_map_module_pages,
+	.unmap_module_pages = __pkvm_unmap_module_pages,
 	.register_serial_driver = __pkvm_register_serial_driver,
 	.putc = hyp_putc,
 	.puts = hyp_puts,
@@ -312,8 +305,6 @@ const struct pkvm_module_ops module_ops = {
 	.register_host_perm_fault_handler = __register_host_perm_fault_handler,
 	.host_stage2_mod_prot = module_change_host_page_prot,
 	.host_stage2_get_leaf = host_stage2_get_leaf,
-	.host_stage2_enable_lazy_pte = host_stage2_enable_lazy_pte,
-	.host_stage2_disable_lazy_pte = host_stage2_disable_lazy_pte,
 	.register_host_smc_handler = __register_host_smc_handler,
 	.register_guest_smc_handler = __register_guest_smc_handler,
 	.register_default_trap_handler = __pkvm_register_default_trap_handler,
@@ -321,8 +312,7 @@ const struct pkvm_module_ops module_ops = {
 	.register_psci_notifier = __pkvm_register_psci_notifier,
 	.register_hyp_panic_notifier = __pkvm_register_hyp_panic_notifier,
 	.register_unmask_serror = __pkvm_register_unmask_serror,
-	.host_donate_hyp = ___pkvm_host_donate_hyp,
-	.host_donate_hyp_prot = ___pkvm_host_donate_hyp_prot,
+	.host_donate_hyp = __pkvm_module_host_donate_hyp,
 	.host_donate_sglist_hyp = __pkvm_host_donate_sglist_hyp,
 	.hyp_donate_host = __pkvm_hyp_donate_host,
 	.host_share_hyp = __pkvm_host_share_hyp,
@@ -331,34 +321,34 @@ const struct pkvm_module_ops module_ops = {
 	.unpin_shared_mem = hyp_unpin_shared_mem,
 	.memcpy = __pkvm_module_memcpy,
 	.memset = __pkvm_module_memset,
-	.hyp_pa = hyp_virt_to_phys,
-	.hyp_va = hyp_phys_to_virt,
-	.kern_hyp_va = __kern_hyp_va,
 	.tracing_reserve_entry = tracing_reserve_entry,
 	.tracing_commit_entry = tracing_commit_entry,
 	.tracing_mod_hyp_printk = tracing_mod_hyp_printk,
-	.hyp_alloc = hyp_alloc,
-	.hyp_alloc_errno = hyp_alloc_errno,
-	.hyp_free = hyp_free,
-	.hyp_alloc_missing_donations = hyp_alloc_missing_donations,
+	.hyp_smp_processor_id = __hyp_smp_processor_id,
 	.iommu_donate_pages = kvm_iommu_donate_pages,
 	.iommu_reclaim_pages = kvm_iommu_reclaim_pages,
-	.iommu_init_device = kvm_iommu_init_device,
-	.udelay = pkvm_udelay,
-	.iommu_iotlb_gather_add_page = kvm_iommu_iotlb_gather_add_page,
-	.pkvm_unuse_dma = iommu_pkvm_unuse_dma,
+	.iommu_donate_pages_atomic = kvm_iommu_donate_pages_atomic,
+	.iommu_reclaim_pages_atomic = kvm_iommu_reclaim_pages_atomic,
+	.get_time = pkvm_time_get,
+	.host_donate_hyp_prot = ___pkvm_host_donate_hyp_prot,
 #ifdef CONFIG_LIST_HARDENED
 	.list_add_valid_or_report = __list_add_valid_or_report,
 	.list_del_entry_valid_or_report = __list_del_entry_valid_or_report,
 #endif
-	.iommu_snapshot_host_stage2 = kvm_iommu_snapshot_host_stage2,
-	.iommu_donate_pages_atomic = kvm_iommu_donate_pages_atomic,
-	.iommu_reclaim_pages_atomic = kvm_iommu_reclaim_pages_atomic,
-	.hyp_smp_processor_id = __hyp_smp_processor_id,
-	.device_register_reset = pkvm_device_register_reset,
-	.device_register_power_lock = pkvm_device_register_power_lock,
+	.hyp_alloc = hyp_alloc,
+	.hyp_free = hyp_free,
+	.iommu_iotlb_gather_add_page = kvm_iommu_iotlb_gather_add_page,
+	.pkvm_use_dma = iommu_pkvm_use_dma,
+	.pkvm_unuse_dma = iommu_pkvm_unuse_dma,
+	.init_hvc_pd = pkvm_init_hvc_pd,
+	.device_register_ops = pkvm_device_register_ops,
+	.iommu_register_pviommu_drv = kvm_iommu_register_pviommu_drv,
 	.register_guest_trng_ops = __register_guest_trng_ops,
+	.guest_accept_module_prot_page = __pkvm_accept_module_prot_page,
+	.register_guest_accept_module_owned_handler = __register_guest_accept_module_owned_handler,
+	.arm_smccc_1_2_smc = nvhe_arm_smccc_1_2_smc,
 	.request_hyp_alloc = kvm_iommu_request_hyp_alloc,
+	.host_stage2_set_owned = module_set_host_page_owned,
 };
 
 static void *pkvm_module_hyp_va(struct pkvm_el2_module *mod, void *kern_va)
@@ -372,6 +362,11 @@ int __pkvm_init_module(void *host_mod)
 	struct pkvm_el2_module *mod = kern_hyp_va(host_mod);
 	void *event_ids, *funcs, *funcs_end, *ftrace_tramp;
 	size_t hyp_kern_offset;
+	int ret;
+
+	ret = hyp_pin_shared_mem(mod, mod + 1);
+	if (ret)
+		return ret;
 
 	event_ids = pkvm_module_hyp_va(mod, mod->event_ids.start);
 	funcs = pkvm_module_hyp_va(mod, mod->patchable_function_entries.start);
@@ -385,8 +380,11 @@ int __pkvm_init_module(void *host_mod)
 				funcs, funcs_end, ftrace_tramp, hyp_kern_offset);
 
 	do_module_init = pkvm_module_hyp_va(mod, (void *)mod->init);
+	ret = do_module_init(&module_ops);
 
-	return do_module_init(&module_ops);
+	hyp_unpin_shared_mem(mod, mod + 1);
+
+	return ret;
 }
 
 #define MAX_DYNAMIC_HCALLS 128

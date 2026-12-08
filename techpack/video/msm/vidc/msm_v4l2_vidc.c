@@ -252,7 +252,7 @@ static int msm_v4l2_open(struct file *filp)
 	}
 #endif
 	clear_bit(V4L2_FL_USES_V4L2_FH, &vdev->flags);
-	filp->private_data = &(vidc_inst->event_handler);
+	v4l2_fh_add(&vidc_inst->event_handler, filp);
 	trace_msm_v4l2_vidc_open_end("msm v4l2_open end");
 	return 0;
 }
@@ -267,6 +267,7 @@ static int msm_v4l2_close(struct file *filp)
 	kvfree(vidc_inst->compat_reserved);
 	vidc_inst->compat_reserved = NULL;
 
+	v4l2_fh_del(&vidc_inst->event_handler, filp);
 	rc = msm_vidc_close(vidc_inst);
 	filp->private_data = NULL;
 	trace_msm_v4l2_vidc_close_end("msm v4l2_close end");
@@ -438,9 +439,6 @@ const struct v4l2_ioctl_ops msm_v4l2_ioctl_ops = {
 	.vidioc_dqbuf = msm_v4l2_dqbuf,
 	.vidioc_streamon = msm_v4l2_streamon,
 	.vidioc_streamoff = msm_v4l2_streamoff,
-	.vidioc_s_ctrl = msm_v4l2_s_ctrl,
-	.vidioc_g_ctrl = msm_v4l2_g_ctrl,
-	.vidioc_queryctrl = msm_v4l2_queryctrl,
 	.vidioc_querymenu = msm_v4l2_querymenu,
 	.vidioc_subscribe_event = msm_v4l2_subscribe_event,
 	.vidioc_unsubscribe_event = msm_v4l2_unsubscribe_event,

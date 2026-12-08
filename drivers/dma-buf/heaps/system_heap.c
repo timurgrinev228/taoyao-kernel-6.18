@@ -21,11 +21,11 @@
 #include <linux/module.h>
 #include <linux/printk.h>
 #include <linux/scatterlist.h>
+#include <linux/slab.h>
 #include <linux/swiotlb.h>
 #include <linux/vmalloc.h>
 
-static struct dma_heap *sys_heap;
-static struct dma_heap *sys_uncached_heap;
+#include "recycle_helper.h"
 
 struct system_heap_buffer {
 	struct dma_heap *heap;
@@ -39,9 +39,16 @@ struct system_heap_buffer {
 	bool uncached;
 };
 
+struct system_heap_recycle_ctx {
+	struct sg_recycle_plan plan;
+	struct sg_table **out_tables;
+	struct dma_buf **out_bufs;
+	u32 out_count;
+};
+
 struct dma_heap_attachment {
 	struct device *dev;
-	struct sg_table *table;
+	struct sg_table table;
 	struct list_head list;
 	bool mapped;
 
@@ -91,29 +98,22 @@ static bool needs_swiotlb_bounce(struct device *dev, struct sg_table *table)
 	return false;
 }
 
-static struct sg_table *dup_sg_table(struct sg_table *table)
+static int dup_sg_table(struct sg_table *from, struct sg_table *to)
 {
-	struct sg_table *new_table;
-	int ret, i;
 	struct scatterlist *sg, *new_sg;
+	int ret, i;
 
-	new_table = kzalloc(sizeof(*new_table), GFP_KERNEL);
-	if (!new_table)
-		return ERR_PTR(-ENOMEM);
+	ret = sg_alloc_table(to, from->orig_nents, GFP_KERNEL);
+	if (ret)
+		return ret;
 
-	ret = sg_alloc_table(new_table, table->orig_nents, GFP_KERNEL);
-	if (ret) {
-		kfree(new_table);
-		return ERR_PTR(-ENOMEM);
-	}
-
-	new_sg = new_table->sgl;
-	for_each_sgtable_sg(table, sg, i) {
+	new_sg = to->sgl;
+	for_each_sgtable_sg(from, sg, i) {
 		sg_set_page(new_sg, sg_page(sg), sg->length, sg->offset);
 		new_sg = sg_next(new_sg);
 	}
 
-	return new_table;
+	return 0;
 }
 
 static int system_heap_attach(struct dma_buf *dmabuf,
@@ -121,19 +121,18 @@ static int system_heap_attach(struct dma_buf *dmabuf,
 {
 	struct system_heap_buffer *buffer = dmabuf->priv;
 	struct dma_heap_attachment *a;
-	struct sg_table *table;
+	int ret;
 
 	a = kzalloc(sizeof(*a), GFP_KERNEL);
 	if (!a)
 		return -ENOMEM;
 
-	table = dup_sg_table(&buffer->sg_table);
-	if (IS_ERR(table)) {
+	ret = dup_sg_table(&buffer->sg_table, &a->table);
+	if (ret) {
 		kfree(a);
-		return -ENOMEM;
+		return ret;
 	}
 
-	a->table = table;
 	a->dev = attachment->dev;
 	INIT_LIST_HEAD(&a->list);
 	a->mapped = false;
@@ -157,8 +156,7 @@ static void system_heap_detach(struct dma_buf *dmabuf,
 	list_del(&a->list);
 	mutex_unlock(&buffer->lock);
 
-	sg_free_table(a->table);
-	kfree(a->table);
+	sg_free_table(&a->table);
 	kfree(a);
 }
 
@@ -166,7 +164,7 @@ static struct sg_table *system_heap_map_dma_buf(struct dma_buf_attachment *attac
 						enum dma_data_direction direction)
 {
 	struct dma_heap_attachment *a = attachment->priv;
-	struct sg_table *table = a->table;
+	struct sg_table *table = &a->table;
 	int attr = attachment->dma_map_attrs;
 	int ret;
 
@@ -216,7 +214,7 @@ static int system_heap_dma_buf_begin_cpu_access(struct dma_buf *dmabuf,
 		list_for_each_entry(a, &buffer->attachments, list) {
 			if (!a->mapped)
 				continue;
-			dma_sync_sgtable_for_cpu(a->dev, a->table, direction);
+			dma_sync_sgtable_for_cpu(a->dev, &a->table, direction);
 		}
 	}
 	mutex_unlock(&buffer->lock);
@@ -239,7 +237,7 @@ static int system_heap_dma_buf_end_cpu_access(struct dma_buf *dmabuf,
 		list_for_each_entry(a, &buffer->attachments, list) {
 			if (!a->mapped)
 				continue;
-			dma_sync_sgtable_for_device(a->dev, a->table, direction);
+			dma_sync_sgtable_for_device(a->dev, &a->table, direction);
 		}
 	}
 	mutex_unlock(&buffer->lock);
@@ -501,8 +499,194 @@ static struct dma_buf *system_heap_allocate(struct dma_heap *heap,
 	return system_heap_do_allocate(heap, len, fd_flags, heap_flags, false);
 }
 
-static const struct dma_heap_ops system_heap_ops = {
-	.allocate = system_heap_allocate,
+static struct page *system_heap_alloc_pages_cb(void *priv, unsigned long size_remaining,
+					       unsigned int max_order)
+{
+	return alloc_largest_available(size_remaining, max_order);
+}
+
+/* Like system_heap_alloc_pages_cb(), but also flush dirty cache lines from zeroing to RAM. */
+static struct page *system_uncached_heap_alloc_pages_cb(void *priv, unsigned long size_remaining,
+							unsigned int max_order)
+{
+	struct device *dev = dma_heap_get_dev(priv);
+	struct page *page;
+	dma_addr_t addr;
+
+	page = alloc_largest_available(size_remaining, max_order);
+	if (!page)
+		return NULL;
+
+	/*
+	 * Pages are allocated with __GFP_ZERO, so the CPU zeroes them through the cacheable linear
+	 * map leaving dirty cache lines. Uncached buffers bypass the CPU cache, so if those dirty
+	 * lines were evicted later they would overwrite buffer contents with stale zeros. Map
+	 * (which cleans and invalidates the cache) and unmap the page now so RAM holds the zeros
+	 * and no dirty cache lines remain.
+	 */
+	addr = dma_map_page(dev, page, 0, page_size(page), DMA_BIDIRECTIONAL);
+	if (dma_mapping_error(dev, addr)) {
+		__free_pages(page, compound_order(page));
+		return NULL;
+	}
+	dma_unmap_page(dev, addr, page_size(page), DMA_BIDIRECTIONAL);
+
+	return page;
+}
+
+static void system_heap_free_recycle_ctx(struct system_heap_recycle_ctx *ctx)
+{
+	kfree(ctx->out_bufs);
+	kfree(ctx->out_tables);
+	kfree(ctx);
+}
+
+static void system_heap_abort_recycle(struct dma_heap *heap, void *recycle_priv)
+{
+	struct system_heap_recycle_ctx *ctx = recycle_priv;
+
+	sg_recycle_plan_abort(&ctx->plan);
+	for (u32 i = 0; ctx->out_bufs && i < ctx->out_count; i++) {
+		if (ctx->out_bufs[i])
+			dma_buf_put(ctx->out_bufs[i]);
+	}
+	system_heap_free_recycle_ctx(ctx);
+}
+
+static int validate_input_bufs(struct dma_heap *heap, bool uncached, u32 in_count,
+			       struct dma_buf **in_bufs, struct sg_table **in_tables)
+{
+	for (u32 i = 0; i < in_count; i++) {
+		struct system_heap_buffer *in_buf;
+		bool busy;
+
+		if (in_bufs[i]->ops != &system_heap_buf_ops)
+			return -EINVAL;
+
+		in_buf = in_bufs[i]->priv;
+		if (in_buf->heap != heap || in_buf->uncached != uncached)
+			return -EINVAL;
+
+		mutex_lock(&in_buf->lock);
+		busy = !list_empty(&in_buf->attachments) || in_buf->vmap_cnt;
+		mutex_unlock(&in_buf->lock);
+		if (busy)
+			return -EBUSY;
+
+		/* A buffer's sg_table never changes, so plan around it while it's held. */
+		in_tables[i] = &in_buf->sg_table;
+	}
+
+	return 0;
+}
+
+static void *system_heap_do_prepare_recycle(struct dma_heap *heap, u32 in_count,
+					    struct dma_buf **in_bufs, u32 out_count,
+					    const u64 *out_lens, u32 fd_flags, bool uncached)
+{
+	struct system_heap_recycle_ctx *ctx;
+	struct sg_table **in_tables;
+	int ret;
+
+	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
+	if (!ctx)
+		return ERR_PTR(-ENOMEM);
+	ctx->out_count = out_count;
+
+	in_tables = kmalloc_array(in_count, sizeof(*in_tables), GFP_KERNEL);
+	ctx->out_tables = kmalloc_array(out_count, sizeof(*ctx->out_tables), GFP_KERNEL);
+	ctx->out_bufs = kcalloc(out_count, sizeof(*ctx->out_bufs), GFP_KERNEL);
+	if (!in_tables || !ctx->out_tables || !ctx->out_bufs) {
+		ret = -ENOMEM;
+		goto err_abort;
+	}
+
+	ret = validate_input_bufs(heap, uncached, in_count, in_bufs, in_tables);
+	if (ret)
+		goto err_abort;
+
+	ret = sg_recycle_plan_prepare(&ctx->plan, in_count, in_tables, out_count, out_lens,
+				      orders[0],
+				      uncached ? system_uncached_heap_alloc_pages_cb :
+						 system_heap_alloc_pages_cb,
+				      heap);
+	if (ret)
+		goto err_abort;
+
+	/*
+	 * Export the outputs with empty sg_tables, which system_heap_dma_buf_release() handles if
+	 * the recycle is aborted. Nothing can access them before system_heap_recycle() populates
+	 * them, since their FDs are only installed afterwards.
+	 */
+	for (u32 i = 0; i < out_count; i++) {
+		DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
+		struct system_heap_buffer *buf;
+		struct dma_buf *dmabuf;
+
+		buf = kzalloc(sizeof(*buf), GFP_KERNEL);
+		if (!buf) {
+			ret = -ENOMEM;
+			goto err_abort;
+		}
+
+		INIT_LIST_HEAD(&buf->attachments);
+		mutex_init(&buf->lock);
+		buf->heap = heap;
+		buf->len = out_lens[i];
+		buf->uncached = uncached;
+
+		exp_info.exp_name = dma_heap_get_name(heap);
+		exp_info.ops = &system_heap_buf_ops;
+		exp_info.size = buf->len;
+		exp_info.flags = fd_flags;
+		exp_info.priv = buf;
+
+		dmabuf = dma_buf_export(&exp_info);
+		if (IS_ERR(dmabuf)) {
+			kfree(buf);
+			ret = PTR_ERR(dmabuf);
+			goto err_abort;
+		}
+
+		ctx->out_bufs[i] = dmabuf;
+		ctx->out_tables[i] = &buf->sg_table;
+	}
+
+	kfree(in_tables);
+	return ctx;
+
+err_abort:
+	kfree(in_tables);
+	system_heap_abort_recycle(heap, ctx);
+	return ERR_PTR(ret);
+}
+
+static void system_heap_recycle(struct dma_heap *heap, void *recycle_priv,
+				struct dma_buf **out_bufs)
+{
+	struct system_heap_recycle_ctx *ctx = recycle_priv;
+
+	sg_recycle_plan_commit(&ctx->plan, ctx->out_tables);
+	for (u32 i = 0; i < ctx->out_count; i++)
+		out_bufs[i] = ctx->out_bufs[i];
+	system_heap_free_recycle_ctx(ctx);
+}
+
+static void *system_heap_prepare_recycle(struct dma_heap *heap, u32 in_count,
+					 struct dma_buf **in_bufs, u32 out_count,
+					 const u64 *out_lens, u32 fd_flags, u64 heap_flags)
+{
+	return system_heap_do_prepare_recycle(heap, in_count, in_bufs, out_count, out_lens,
+					      fd_flags, false);
+}
+
+static const struct dma_heap_ops_ext system_heap_ops = {
+	.ops = {
+		.allocate = system_heap_allocate,
+	},
+	.prepare_recycle = system_heap_prepare_recycle,
+	.abort_recycle = system_heap_abort_recycle,
+	.recycle = system_heap_recycle,
 };
 
 static struct dma_buf *system_uncached_heap_allocate(struct dma_heap *heap,
@@ -511,6 +695,15 @@ static struct dma_buf *system_uncached_heap_allocate(struct dma_heap *heap,
 						     u64 heap_flags)
 {
 	return system_heap_do_allocate(heap, len, fd_flags, heap_flags, true);
+}
+
+static void *system_uncached_heap_prepare_recycle(struct dma_heap *heap, u32 in_count,
+						  struct dma_buf **in_bufs, u32 out_count,
+						  const u64 *out_lens, u32 fd_flags,
+						  u64 heap_flags)
+{
+	return system_heap_do_prepare_recycle(heap, in_count, in_bufs, out_count, out_lens,
+					      fd_flags, true);
 }
 
 /* Dummy function to be used until we can call coerce_mask_and_coherent */
@@ -522,20 +715,37 @@ static struct dma_buf *system_uncached_heap_not_initialized(struct dma_heap *hea
 	return ERR_PTR(-EBUSY);
 }
 
-static struct dma_heap_ops system_uncached_heap_ops = {
-	/* After system_heap_create is complete, we will swap this */
-	.allocate = system_uncached_heap_not_initialized,
+static void *system_uncached_heap_prepare_recycle_not_initialized(struct dma_heap *heap,
+								  u32 in_count,
+								  struct dma_buf **in_bufs,
+								  u32 out_count,
+								  const u64 *out_lens,
+								  u32 fd_flags, u64 heap_flags)
+{
+	return ERR_PTR(-EBUSY);
+}
+
+static struct dma_heap_ops_ext system_uncached_heap_ops = {
+	/* After system_heap_create is complete, we will swap these */
+	.ops = {
+		.allocate = system_uncached_heap_not_initialized,
+	},
+	.prepare_recycle = system_uncached_heap_prepare_recycle_not_initialized,
+	.abort_recycle = system_heap_abort_recycle,
+	.recycle = system_heap_recycle,
 };
 
-static int system_heap_create(void)
+static int __init system_heap_create(void)
 {
-	struct dma_heap_export_info exp_info;
+	struct dma_heap_export_info_ext exp_info;
+	struct dma_heap *sys_uncached_heap;
+	struct dma_heap *sys_heap;
 
 	exp_info.name = "system";
 	exp_info.ops = &system_heap_ops;
 	exp_info.priv = NULL;
 
-	sys_heap = dma_heap_add(&exp_info);
+	sys_heap = dma_heap_add_ext(&exp_info);
 	if (IS_ERR(sys_heap))
 		return PTR_ERR(sys_heap);
 
@@ -543,16 +753,18 @@ static int system_heap_create(void)
 	exp_info.ops = &system_uncached_heap_ops;
 	exp_info.priv = NULL;
 
-	sys_uncached_heap = dma_heap_add(&exp_info);
+	sys_uncached_heap = dma_heap_add_ext(&exp_info);
 	if (IS_ERR(sys_uncached_heap))
 		return PTR_ERR(sys_uncached_heap);
 
 	dma_coerce_mask_and_coherent(dma_heap_get_dev(sys_uncached_heap), DMA_BIT_MASK(64));
-	mb(); /* make sure we only set allocate after dma_mask is set */
-	system_uncached_heap_ops.allocate = system_uncached_heap_allocate;
+	mb(); /* make sure we only set allocate/prepare_recycle after dma_mask is set */
+	system_uncached_heap_ops.ops.allocate = system_uncached_heap_allocate;
+	system_uncached_heap_ops.prepare_recycle = system_uncached_heap_prepare_recycle;
 
 	return 0;
 }
 module_init(system_heap_create);
 MODULE_LICENSE("GPL v2");
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");
+MODULE_IMPORT_NS("DMA_BUF_HEAP");

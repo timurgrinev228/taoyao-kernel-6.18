@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Xiaomi 12 Lite (taoyao) Linux 6.12 Transactional Installer Library
+# Xiaomi 12 Lite (taoyao) Linux 6.18 Transactional Installer Library
 # Sourced by anykernel.sh after tools/ak3-core.sh.
 
-TY_BACKUPNAME=taoyao-6.12-backup;
+TY_BACKUPNAME=taoyao-6.18-backup;
 TY_STORES="/sdcard /storage/emulated/0 /data/media/0 /sdcard1 /external_sd /usb_otg /usbstorage";
 TY_LASTLOG="";
 TY_MIN_TMP_MB=${TY_MIN_TMP_MB:-600};
@@ -133,21 +133,21 @@ ty_init() {
   : > "$AKHOME/install.log";
   case "$AKHOME" in
     */ak)
-      TY_ALTLOG="${AKHOME%/ak}/taoyao-6.12-last.log";
+      TY_ALTLOG="${AKHOME%/ak}/taoyao-6.18-last.log";
       : > "$TY_ALTLOG" 2>/dev/null || TY_ALTLOG="";
       ;;
   esac;
   TY_LASTLOG="";
   for _ld in /tmp /dev/tmp /data/local/tmp; do
     if [ -d "$_ld" ] && [ -w "$_ld" ]; then
-      TY_LASTLOG="$_ld/taoyao-6.12-last.log";
+      TY_LASTLOG="$_ld/taoyao-6.18-last.log";
       : > "$TY_LASTLOG" 2>/dev/null && break;
       TY_LASTLOG="";
     fi;
   done;
   ty_meta "taoyao-run: $TY_RUN";
   ty_print "============================================";
-  ty_print "  Xiaomi 12 Lite (taoyao) - Linux 6.12";
+  ty_print "  Xiaomi 12 Lite (taoyao) - Linux 6.18";
   ty_print "============================================";
 }
 
@@ -322,30 +322,30 @@ ty_check_payload() {
     ty_abort_clean "!! Only $free_mb MiB free in $AKHOME (need at least $TY_MIN_TMP_MB MiB).";
   fi;
 
-  [ -s "$AKHOME/vmods/kernel.release" ] || ty_abort_clean "!! No 6.12 vmods/kernel.release in zip.";
+  [ -s "$AKHOME/vmods/kernel.release" ] || ty_abort_clean "!! No 6.18 vmods/kernel.release in zip.";
   TY_KREL=$(head -n 1 "$AKHOME/vmods/kernel.release" | tr -d '\r ' );
   case "$TY_KREL" in
-    6.12.*-taoyao*) ;;
+    6.18.*-taoyao*) ;;
     *) ty_abort_clean "!! Bad kernel.release: $TY_KREL";;
   esac;
   ty_meta "taoyao-kernel: $TY_KREL";
 
-  [ -s "$AKHOME/Image" ] || ty_abort_clean "!! No 6.12 Image in zip.";
+  [ -s "$AKHOME/Image" ] || ty_abort_clean "!! No 6.18 Image in zip.";
   arm_magic=$(dd if="$AKHOME/Image" bs=1 skip=56 count=4 2>/dev/null);
-  [ "$arm_magic" = "ARMd" ] || ty_abort_clean "!! No 6.12 ARM64 Image header in zip.";
+  [ "$arm_magic" = "ARMd" ] || ty_abort_clean "!! No 6.18 ARM64 Image header in zip.";
   if ! strings "$AKHOME/Image" 2>/dev/null | grep -Fq "Linux version $TY_KREL "; then
     ty_abort_clean "!! Image is not the $TY_KREL kernel the modules were built for.";
   fi;
 
-  [ -s "$AKHOME/dtb" ] || ty_abort_clean "!! No 6.12 dtb in zip.";
+  [ -s "$AKHOME/dtb" ] || ty_abort_clean "!! No 6.18 dtb in zip.";
   fdt_magic=$(dd if="$AKHOME/dtb" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n');
-  [ "$fdt_magic" = "d00dfeed" ] || ty_abort_clean "!! No 6.12 valid FDT header in dtb.";
+  [ "$fdt_magic" = "d00dfeed" ] || ty_abort_clean "!! No 6.18 valid FDT header in dtb.";
 
-  [ -s "$AKHOME/dtbo.img" ] || ty_abort_clean "!! No 6.12 dtbo.img in zip.";
+  [ -s "$AKHOME/dtbo.img" ] || ty_abort_clean "!! No 6.18 dtbo.img in zip.";
   dtbo_magic=$(dd if="$AKHOME/dtbo.img" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n');
-  [ "$dtbo_magic" = "d7b7ab1e" ] || ty_abort_clean "!! No 6.12 valid DTBO table header in dtbo.img.";
+  [ "$dtbo_magic" = "d7b7ab1e" ] || ty_abort_clean "!! No 6.18 valid DTBO table header in dtbo.img.";
 
-  [ -s "$AKHOME/vmods/modules.load" ] || ty_abort_clean "!! No 6.12 modules.load in zip.";
+  [ -s "$AKHOME/vmods/modules.load" ] || ty_abort_clean "!! No 6.18 modules.load in zip.";
   while IFS= read -r mod; do
     mod=$(printf '%s' "$mod" | tr -d '\r ');
     [ -n "$mod" ] || continue;
@@ -945,10 +945,10 @@ ty_stage_images() {
     fi;
   fi;
 
-  # Clean stale 6.12 module directories, stray flat files, and dead 5.4 .ko payloads
+  # Clean stale 6.18 module directories, stray flat files, and dead 5.4 .ko payloads
   # (full stock vendor_boot.img is backed up before flashing; keep the empty 5.4-gki
-  # directory marker so subsequent 6.12 installs still identify a stock ramdisk.)
-  rm -rf "$rd_dir/lib/modules/6.12"* "$rd_dir/first_stage_ramdisk/lib/modules/6.12"* 2>/dev/null || true;
+  # directory marker so subsequent 6.18 installs still identify a stock ramdisk.)
+  rm -rf "$rd_dir/lib/modules/6.18"* "$rd_dir/first_stage_ramdisk/lib/modules/6.18"* 2>/dev/null || true;
   rm -f "$rd_dir/lib/modules/"*.ko "$rd_dir/lib/modules/modules."* \
         "$rd_dir/first_stage_ramdisk/lib/modules/"*.ko "$rd_dir/first_stage_ramdisk/lib/modules/modules."* 2>/dev/null || true;
   for _gki in "$rd_dir/lib/modules/5.4-gki" "$rd_dir/first_stage_ramdisk/lib/modules/5.4-gki"; do
@@ -1498,7 +1498,7 @@ ty_rollback() {
     ty_print "Slot $SLOT is as it was before this zip." "Aborting...";
     ty_meta "taoyao-result: abort-restored";
   else
-    ty_print "!! SLOT $SLOT IS NOW HALF 6.12 AND WILL NOT BOOT — restore from $TY_BDIR via fastboot!";
+    ty_print "!! SLOT $SLOT IS NOW HALF 6.18 AND WILL NOT BOOT — restore from $TY_BDIR via fastboot!";
     ty_meta "taoyao-result: abort-dirty";
   fi;
   ty_sync_bdir_log;

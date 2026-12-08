@@ -1843,7 +1843,7 @@ static int uaudio_qmi_plat_probe(struct platform_device *pdev)
 		return -ENODEV;
 	}
 
-	qdev->domain = iommu_domain_alloc(pdev->dev.bus);
+	qdev->domain = iommu_paging_domain_alloc(&pdev->dev);
 	if (!qdev->domain) {
 		dev_err(&pdev->dev, "failed to allocate iommu domain\n");
 		return -ENODEV;

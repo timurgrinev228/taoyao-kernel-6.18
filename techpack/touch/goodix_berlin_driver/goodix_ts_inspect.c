@@ -3025,3 +3025,4 @@ void inspect_module_exit(void)
 	sysfs_remove_file(def_kobj, &dev_attr_get_rawdata.attr);
 	module_initialized = false;
 }
+MODULE_IMPORT_NS("ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");

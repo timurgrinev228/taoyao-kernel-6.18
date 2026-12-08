@@ -25,77 +25,26 @@
 static HLIST_HEAD(irq_resend_list);
 static DEFINE_RAW_SPINLOCK(irq_resend_lock);
 
-static void resend_hardirq_ctx_desc(struct irq_desc *desc)
-{
-	if (WARN_ON_ONCE(irq_settings_is_nested_thread(desc)))
-		return;
-
-	raw_spin_lock(&desc->lock);
-	if (!irq_may_run(desc)) {
-		if (irqd_needs_resend_when_in_progress(&desc->irq_data))
-			desc->istate |= IRQS_PENDING;
-		goto out_unlock;
-	}
-
-	desc->istate &= ~(IRQS_REPLAY | IRQS_WAITING);
-	if (unlikely(!desc->action || irqd_irq_disabled(&desc->irq_data))) {
-		desc->istate |= IRQS_PENDING;
-		mask_irq(desc);
-		goto out_unlock;
-	}
-
-	kstat_incr_irqs_this_cpu(desc);
-	if (desc->istate & IRQS_ONESHOT)
-		mask_irq(desc);
-
-	handle_irq_event(desc);
-
-	if ((desc->istate & IRQS_ONESHOT) &&
-	    !irqd_irq_disabled(&desc->irq_data) &&
-	    irqd_irq_masked(&desc->irq_data) && !desc->threads_oneshot)
-		unmask_irq(desc);
-
-	if (unlikely(desc->istate & IRQS_PENDING))
-		check_irq_resend(desc, false);
-
-out_unlock:
-	raw_spin_unlock(&desc->lock);
-}
-
 /*
  * Run software resends of IRQ's
  */
 static void resend_irqs(struct tasklet_struct *unused)
 {
-	struct irq_desc *desc;
-
-	raw_spin_lock_irq(&irq_resend_lock);
+	guard(raw_spinlock_irq)(&irq_resend_lock);
 	while (!hlist_empty(&irq_resend_list)) {
-		desc = hlist_entry(irq_resend_list.first, struct irq_desc,
-				   resend_node);
+		struct irq_desc *desc;
+
+		desc = hlist_entry(irq_resend_list.first, struct irq_desc,  resend_node);
 		hlist_del_init(&desc->resend_node);
+
 		raw_spin_unlock(&irq_resend_lock);
-		if (handle_enforce_irqctx(&desc->irq_data))
-			resend_hardirq_ctx_desc(desc);
-		else
-			desc->handle_irq(desc);
+		desc->handle_irq(desc);
 		raw_spin_lock(&irq_resend_lock);
 	}
-	raw_spin_unlock_irq(&irq_resend_lock);
 }
 
 /* Tasklet to handle resend: */
 static DECLARE_TASKLET(resend_tasklet, resend_irqs);
-
-static void irq_tasklet_resend(struct irq_desc *desc)
-{
-	/* Add to resend_list and activate the softirq: */
-	raw_spin_lock(&irq_resend_lock);
-	if (hlist_unhashed(&desc->resend_node))
-		hlist_add_head(&desc->resend_node, &irq_resend_list);
-	raw_spin_unlock(&irq_resend_lock);
-	tasklet_schedule(&resend_tasklet);
-}
 
 static int irq_sw_resend(struct irq_desc *desc)
 {
@@ -103,7 +52,7 @@ static int irq_sw_resend(struct irq_desc *desc)
 	 * Validate whether this interrupt can be safely injected from
 	 * non interrupt context
 	 */
-	if (handle_enforce_irqctx(&desc->irq_data))
+	if (irqd_is_handle_enforce_irqctx(&desc->irq_data))
 		return -EINVAL;
 
 	/*
@@ -124,29 +73,19 @@ static int irq_sw_resend(struct irq_desc *desc)
 			return -EINVAL;
 	}
 
-	irq_tasklet_resend(desc);
+	/* Add to resend_list and activate the softirq: */
+	scoped_guard(raw_spinlock, &irq_resend_lock) {
+		if (hlist_unhashed(&desc->resend_node))
+			hlist_add_head(&desc->resend_node, &irq_resend_list);
+	}
+	tasklet_schedule(&resend_tasklet);
 	return 0;
-}
-
-/*
- * Replay GICv3-backed edge interrupts in tasklet context without issuing
- * GICD_ISPENDR writes, which EL2 traps on QHEE-protected SM7325 firmware.
- */
-static bool irq_tasklet_replay(struct irq_desc *desc)
-{
-	if (!handle_enforce_irqctx(&desc->irq_data) ||
-	    irq_settings_is_nested_thread(desc))
-		return false;
-
-	irq_tasklet_resend(desc);
-	return true;
 }
 
 void clear_irq_resend(struct irq_desc *desc)
 {
-	raw_spin_lock(&irq_resend_lock);
+	guard(raw_spinlock)(&irq_resend_lock);
 	hlist_del_init(&desc->resend_node);
-	raw_spin_unlock(&irq_resend_lock);
 }
 
 void irq_resend_init(struct irq_desc *desc)
@@ -160,11 +99,6 @@ void irq_resend_init(struct irq_desc *desc) {}
 static int irq_sw_resend(struct irq_desc *desc)
 {
 	return -EINVAL;
-}
-
-static bool irq_tasklet_replay(struct irq_desc *desc)
-{
-	return false;
 }
 #endif
 
@@ -207,7 +141,7 @@ int check_irq_resend(struct irq_desc *desc, bool inject)
 
 	desc->istate &= ~IRQS_PENDING;
 
-	if (!irq_tasklet_replay(desc) && !try_retrigger(desc))
+	if (!try_retrigger(desc))
 		err = irq_sw_resend(desc);
 
 	/* If the retrigger was successful, mark it with the REPLAY bit */
@@ -236,30 +170,24 @@ int check_irq_resend(struct irq_desc *desc, bool inject)
  */
 int irq_inject_interrupt(unsigned int irq)
 {
-	struct irq_desc *desc;
-	unsigned long flags;
-	int err;
+	int err = -EINVAL;
 
 	/* Try the state injection hardware interface first */
 	if (!irq_set_irqchip_state(irq, IRQCHIP_STATE_PENDING, true))
 		return 0;
 
 	/* That failed, try via the resend mechanism */
-	desc = irq_get_desc_buslock(irq, &flags, 0);
-	if (!desc)
-		return -EINVAL;
+	scoped_irqdesc_get_and_buslock(irq, 0) {
+		struct irq_desc *desc = scoped_irqdesc;
 
-	/*
-	 * Only try to inject when the interrupt is:
-	 *  - not NMI type
-	 *  - activated
-	 */
-	if (irq_is_nmi(desc) || !irqd_is_activated(&desc->irq_data))
-		err = -EINVAL;
-	else
-		err = check_irq_resend(desc, true);
-
-	irq_put_desc_busunlock(desc, flags);
+		/*
+		 * Only try to inject when the interrupt is:
+		 *  - not NMI type
+		 *  - activated
+		 */
+		if (!irq_is_nmi(desc) && irqd_is_activated(&desc->irq_data))
+			err = check_irq_resend(desc, true);
+	}
 	return err;
 }
 EXPORT_SYMBOL_GPL(irq_inject_interrupt);

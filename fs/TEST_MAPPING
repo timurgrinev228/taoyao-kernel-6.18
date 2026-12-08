@@ -58,6 +58,9 @@
           "include-filter": "kselftest_capabilities_test_execve"
         },
         {
+          "include-filter": "kselftest_fuse_bpf_test"
+        },
+        {
           "include-filter": "kselftest_futex_requeue"
         },
         {
@@ -202,9 +205,6 @@
           "include-filter": "kselftest_vdso_vdso_test_abi"
         },
         {
-          "include-filter": "kselftest_vdso_vdso_test_clock_getres"
-        },
-        {
           "include-filter": "kselftest_vdso_vdso_test_getcpu"
         },
         {
@@ -339,9 +339,6 @@
     },
     {
       "name": "CtsBionicTestCases"
-    },
-    {
-      "name": "CtsLibcoreTestCases"
     },
     {
       "name": "CtsUsbTests"

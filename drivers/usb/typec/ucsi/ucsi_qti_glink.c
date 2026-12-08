@@ -192,19 +192,17 @@ static void ucsi_qti_connector_status(struct ucsi_connector *con)
 	struct ucsi_glink_constat_info info = {
 		.acc = TYPEC_ACCESSORY_NONE,
 	};
-	u16 status_flags = con->status.flags;
-	u8 partner_flags = UCSI_CONSTAT_PARTNER_FLAGS(status_flags);
 	unsigned long flags;
 
 	if (!udev)
 		return;
 
-	info.connect = !!(status_flags & UCSI_CONSTAT_CONNECTED);
-	info.partner_change = !!(con->status.change &
-				 UCSI_CONSTAT_PARTNER_CHANGE);
+	info.connect = UCSI_CONSTAT(con, CONNECTED);
+	info.partner_change = UCSI_CONSTAT(con, CHANGE) &
+			      UCSI_CONSTAT_PARTNER_CHANGE;
 
 	if (info.connect) {
-		switch (UCSI_CONSTAT_PARTNER_TYPE(status_flags)) {
+		switch (UCSI_CONSTAT(con, PARTNER_TYPE)) {
 		case UCSI_CONSTAT_PARTNER_TYPE_AUDIO:
 			info.acc = TYPEC_ACCESSORY_AUDIO;
 			break;
@@ -221,9 +219,9 @@ static void ucsi_qti_connector_status(struct ucsi_connector *con)
 			break;
 		}
 
-		if (partner_flags & UCSI_CONSTAT_PARTNER_FLAG_USB)
+		if (UCSI_CONSTAT(con, PARTNER_FLAG_USB))
 			info.partner_usb = true;
-		if (partner_flags & UCSI_CONSTAT_PARTNER_FLAG_ALT_MODE)
+		if (UCSI_CONSTAT(con, PARTNER_FLAG_ALT_MODE))
 			info.partner_alternate_mode = true;
 	}
 
@@ -638,14 +636,6 @@ static int ucsi_qti_async_control(struct ucsi *ucsi, u64 command)
 }
 
 
-static int ucsi_qti_sync_control(struct ucsi *ucsi, u64 command)
-{
-	struct ucsi_dev *udev = ucsi_get_drvdata(ucsi);
-
-	return ucsi_qti_glink_write(udev, UCSI_CONTROL, &command,
-				sizeof(command), true);
-}
-
 static int ucsi_qti_read(struct ucsi_dev *udev, unsigned int offset,
 			       void *val, size_t val_len)
 {
@@ -727,7 +717,7 @@ static const struct ucsi_operations ucsi_qti_ops = {
 	.read_cci = ucsi_qti_read_cci,
 	.poll_cci = ucsi_qti_read_cci,
 	.read_message_in = ucsi_qti_read_message_in,
-	.sync_control = ucsi_qti_sync_control,
+	.sync_control = ucsi_sync_control_common,
 	.async_control = ucsi_qti_async_control,
 	.connector_status = ucsi_qti_connector_status,
 };

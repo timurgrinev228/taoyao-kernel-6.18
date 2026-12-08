@@ -622,7 +622,7 @@ static void create_thermal_message_node(void)
 	struct kobject *kobj_tmp = NULL;
 	struct subsys_private *cp = NULL;
 
-	sysfs_sd = kernel_kobj->sd->parent;
+	sysfs_sd = kernel_kobj->sd->__parent;
 	if (!sysfs_sd)
 		return;
 

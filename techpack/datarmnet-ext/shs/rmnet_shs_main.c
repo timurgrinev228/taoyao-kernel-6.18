@@ -570,7 +570,7 @@ sk_buff_head*list,int cpu){struct sk_buff*skb;struct softnet_data*
 DATARMNETe95ad852b4=&per_cpu(softnet_data,cpu);rtnl_lock();while((skb=
 skb_dequeue_tail(list))!=NULL){if(rmnet_is_real_dev_registered(skb->dev)){
 DATARMNET68d84e7b98[DATARMNETf8de7cb644]++;dev_core_stats_rx_dropped_inc(skb->dev
-);rps_input_queue_head_incr(DATARMNETe95ad852b4);atomic_inc(&DATARMNETe95ad852b4->dropped);
+);rps_input_queue_head_incr(DATARMNETe95ad852b4);
 kfree_skb(skb);}}rtnl_unlock();return(0xd2d+202-0xdf7);}static int 
 DATARMNET2aa4ef6ff9(struct notifier_block*DATARMNETea991f24f2,unsigned long 
 DATARMNET7ee7b05b93,void*DATARMNETe53e117dd2){int DATARMNETc3193054f2,

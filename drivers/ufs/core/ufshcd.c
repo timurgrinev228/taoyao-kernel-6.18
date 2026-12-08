@@ -9359,9 +9359,9 @@ static const struct scsi_host_template ufshcd_driver_template = {
 	.map_queues		= ufshcd_map_queues,
 	.queuecommand		= ufshcd_queuecommand,
 	.mq_poll		= ufshcd_poll,
-	.slave_alloc		= ufshcd_slave_alloc,
-	.device_configure	= ufshcd_device_configure,
-	.slave_destroy		= ufshcd_slave_destroy,
+	.sdev_init		= ufshcd_slave_alloc,
+	.sdev_configure		= ufshcd_device_configure,
+	.sdev_destroy		= ufshcd_slave_destroy,
 	.change_queue_depth	= ufshcd_change_queue_depth,
 	.eh_abort_handler	= ufshcd_abort,
 	.eh_device_reset_handler = ufshcd_eh_device_reset_handler,
@@ -9840,7 +9840,7 @@ static int ufshcd_set_dev_pwr_mode(struct ufs_hba *hba,
 	 * we are functional while we are here, skip host resume in error
 	 * handling context.
 	 */
-	WRITE_ONCE(hba->host->eh_noresume, 1);
+	hba->host->eh_noresume = 1;
 
 	/*
 	 * Current function would be generally called from the power management
@@ -9862,7 +9862,7 @@ static int ufshcd_set_dev_pwr_mode(struct ufs_hba *hba,
 	}
 
 	scsi_device_put(sdp);
-	WRITE_ONCE(hba->host->eh_noresume, 0);
+	hba->host->eh_noresume = 0;
 	return ret;
 }
 
@@ -10959,7 +10959,7 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 			dev_err(hba->dev, "scsi_add_host failed\n");
 			goto out_disable;
 		}
-		host->tag_set.flags |= BLK_MQ_F_NO_SCHED_BY_DEFAULT;
+		hba->host->tag_set.flags |= BLK_MQ_F_NO_SCHED_BY_DEFAULT;
 		hba->scsi_host_added = true;
 	}
 
@@ -10967,7 +10967,6 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 		.nr_hw_queues	= 1,
 		.queue_depth	= hba->nutmrs,
 		.ops		= &ufshcd_tmf_ops,
-		.flags		= BLK_MQ_F_NO_SCHED,
 	};
 	err = blk_mq_alloc_tag_set(&hba->tmf_tag_set);
 	if (err < 0)

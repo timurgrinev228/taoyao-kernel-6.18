@@ -67,21 +67,21 @@ case "$RSLOT" in
   *) rz_fail_clean "!! Invalid slot '$RSLOT' in restore.prop.";;
 esac;
 
-rz_out "Taoyao 6.12 port: RESTORE slot $RSLOT";
+rz_out "Taoyao 6.18 port: RESTORE slot $RSLOT";
 
 if [ -z "${TY_TEST_DEVICE:-}" ] && [ -d /sys/fs/pstore ] && [ -n "$(ls -A /sys/fs/pstore 2>/dev/null)" ]; then
   if [ -d /tmp ] && [ -w /tmp ] && mkdir -p /tmp/taoyao-pstore 2>/dev/null && cp -rf /sys/fs/pstore/* /tmp/taoyao-pstore/ 2>/dev/null; then
     chmod 0755 /tmp/taoyao-pstore 2>/dev/null || true;
     chmod 0644 /tmp/taoyao-pstore/* 2>/dev/null || true;
-    rz_out "- pstore logs of the last 6.12 boot saved to /tmp/taoyao-pstore (adb pull /tmp/taoyao-pstore)";
+    rz_out "- pstore logs of the last 6.18 boot saved to /tmp/taoyao-pstore (adb pull /tmp/taoyao-pstore)";
   fi;
   RSTAMP=$(date -u +%Y%m%d-%H%M%S 2>/dev/null || date +%Y%m%d-%H%M%S);
   for _ps in /sdcard /storage/emulated/0 /data/media/0 /sdcard1 /external_sd /usb_otg /usbstorage; do
-    if [ -d "$_ps/taoyao-6.12-backup" ] && [ -w "$_ps/taoyao-6.12-backup" ]; then
-      if mkdir -p "$_ps/taoyao-6.12-backup/pstore-restore-$RSTAMP" 2>/dev/null && \
-         cp -rf /sys/fs/pstore/* "$_ps/taoyao-6.12-backup/pstore-restore-$RSTAMP/" 2>/dev/null; then
-        chmod 0644 "$_ps/taoyao-6.12-backup/pstore-restore-$RSTAMP/"* 2>/dev/null || true;
-        rz_out "- pstore logs persisted to $_ps/taoyao-6.12-backup/pstore-restore-$RSTAMP";
+    if [ -d "$_ps/taoyao-6.18-backup" ] && [ -w "$_ps/taoyao-6.18-backup" ]; then
+      if mkdir -p "$_ps/taoyao-6.18-backup/pstore-restore-$RSTAMP" 2>/dev/null && \
+         cp -rf /sys/fs/pstore/* "$_ps/taoyao-6.18-backup/pstore-restore-$RSTAMP/" 2>/dev/null; then
+        chmod 0644 "$_ps/taoyao-6.18-backup/pstore-restore-$RSTAMP/"* 2>/dev/null || true;
+        rz_out "- pstore logs persisted to $_ps/taoyao-6.18-backup/pstore-restore-$RSTAMP";
         break;
       fi;
     fi;
