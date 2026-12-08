@@ -391,6 +391,8 @@
 	};
 
 	audio_apr: qcom,msm-audio-apr {
+		#address-cells = <1>;
+		#size-cells = <1>;
 		compatible = "qcom,msm-audio-apr";
 		qcom,subsys-name = "apr_adsp";
 		qcom,rproc-handle = <&adsp_pas>;

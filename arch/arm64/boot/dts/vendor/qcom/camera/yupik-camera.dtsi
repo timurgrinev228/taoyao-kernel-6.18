@@ -369,6 +369,8 @@
 	};
 
 	qcom,cam_smmu {
+		#address-cells = <1>;
+		#size-cells = <1>;
 		compatible = "qcom,msm-cam-smmu", "simple-bus";
 		status = "ok";
 
