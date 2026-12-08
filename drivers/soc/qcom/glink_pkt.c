@@ -4,10 +4,10 @@
  *
  * G-Link packet port: one character device per "qcom,glinkpkt" child node
  * (e.g. /dev/at_mdm0, /dev/smdcntl8, /dev/smd7), bound to the glink channel
- * of the same name on the rpmsg bus. Ported from msm-5.4 to Linux 6.12;
+ * of the same name on the rpmsg bus. Ported from msm-5.4 to Linux 6.18;
  * the userspace ABI (device names, class "glinkpkt", open_timeout and name
  * sysfs attributes, TIOCM* and GLINK_PKT_IOCTL_QUEUE_RX_INTENT ioctls) is
- * kept. The msm-5.4 rpmsg signals API is provided by the 6.12 glink driver
+ * kept. The msm-5.4 rpmsg signals API is provided by the 6.18 glink driver
  * as qcom_glink_{get,set}_signals() and qcom_glink_register_signals_cb().
  */
 

@@ -2108,7 +2108,7 @@ static int msm_lsm_ioctl_compat(struct snd_pcm_substream *substream,
 	int err = 0;
 	u32 size = 0;
 
-	/* PCM_RUNTIME_CHECK() is private to sound/core on 6.12 */
+	/* PCM_RUNTIME_CHECK() is private to sound/core on 6.18 */
 	if (!substream || !substream->runtime)
 		return -ENXIO;
 
@@ -3065,9 +3065,9 @@ done:
 }
 
 /*
- * The PCM ioctl callback. With CONFIG_AUDIO_QGKI the 6.12 PCM core passes
+ * The PCM ioctl callback. With CONFIG_AUDIO_QGKI the 6.18 PCM core passes
  * the 'U' ioctls of 32-bit callers here too (there is no compat_ioctl PCM
- * op on 6.12): send those to the 32-bit handler. The PCM core's own SNDRV_PCM_IOCTL1_* calls and the lsm cdev
+ * op on 6.18): send those to the 32-bit handler. The PCM core's own SNDRV_PCM_IOCTL1_* calls and the lsm cdev
  * keep going to msm_lsm_ioctl().
  */
 static int msm_lsm_pcm_ioctl(struct snd_soc_component *component,

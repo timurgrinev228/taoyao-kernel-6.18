@@ -819,7 +819,7 @@ err:
 }
 
 /*
- * VoIP packets from/to userspace (5.4: the .copy_user callback; 6.12 passes
+ * VoIP packets from/to userspace (5.4: the .copy_user callback; 6.18 passes
  * an iov_iter). Without it nothing fills in_queue or drains out_queue.
  */
 static int msm_pcm_playback_copy(struct snd_pcm_substream *substream, int a,

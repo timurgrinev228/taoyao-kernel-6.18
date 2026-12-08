@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""UAPI ABI diff gate for the taoyao 6.12 port.
+"""UAPI ABI diff gate for the taoyao 6.18 port.
 
 Every taoyao ROM (stock HyperOS, crDroid, Evolution X) runs vendor userspace
 built against the msm-5.4 headers: ipacm, libadsprpc, CamX, the audio, display
-and video HALs, qseecomd, the touch, fingerprint and NFC HALs. A 6.12 header
+and video HALs, qseecomd, the touch, fingerprint and NFC HALs. A 6.18 header
 that differs from 5.4 breaks those binaries without a build error. Many QTI
 ioctls encode a pointer type (_IOWR(..., struct x *)), so even a struct that
 grows keeps its command number and nobody notices (the IPA_HDR_MAX_SIZE break).
@@ -13,7 +13,7 @@ For each header set in units.conf this tool generates a C probe and compiles
 it for aarch64 and armv7 (clang --target, -c only, no kernel build). It reads
 back every _IOC number, every integer #define and enumerator, and sizeof,
 _Alignof, offsetof and member sizes of every struct, union and typedef the
-headers define. The dumps of the 6.12 tree are compared with the dumps of the
+headers define. The dumps of the 6.18 tree are compared with the dumps of the
 5.4 headers kept in ref/. A difference fails the check unless allowlist.txt
 lists it with a reason.
 
@@ -42,16 +42,16 @@ Commands
          write ref/5.4.txt (st) and ref/5.4-los.txt (los; needs only t) from
          the 5.4 trees (5.4 side of units.conf; both are sparse partial
          clones here, hence git HEAD + worktree)
-  dump   --tree <dir>[@<rev>[+wt]] [--side 612|54] [--arch A] [--config F] [-o F]
+  dump   --tree <dir>[@<rev>[+wt]] [--side 618|54] [--arch A] [--config F] [-o F]
          dump one tree (<rev>: read the files from git, +wt: overlay the files
          on disk, for a sparse checkout with local changes)
-  check  --tree <k612>[@<rev>[+wt]] [--config <taoyao_defconfig>]
+  check  --tree <k618>[@<rev>[+wt]] [--config <taoyao_defconfig>]
          [--report F] [--show-added] [--unit-ref UNIT=st|los ...]
-         6.12 tree against ref/ (each unit against its reference) with
+         6.18 tree against ref/ (each unit against its reference) with
          allowlist.txt; exit 1 on a difference that is not allowlisted (the
          taoyao CI step)
-  same   --tree <k612> [--base-rev HEAD] [--config <defconfig>]
-         6.12 tree at <base-rev> against its working tree, with
+  same   --tree <k618> [--base-rev HEAD] [--config <defconfig>]
+         6.18 tree at <base-rev> against its working tree, with
          allowlist-same.txt (CI, second check: compare two trees seen through the given defconfig
          the port must not change them outside a taoyao gate; additions are
          not checked)
@@ -59,7 +59,7 @@ Commands
          compare two dumps
 
 --config <defconfig or .config> force-includes an autoconf.h made from it for
-the 6.12 side, so the probe sees a header the way the kernel compiles it (a
+the 6.18 side, so the probe sees a header the way the kernel compiles it (a
 CONFIG_MACH_XIAOMI_TAOYAO gate in a UAPI header selects the taoyao layout).
 The 5.4 side is probed as userspace sees it: no CONFIG_, no __KERNEL__.
 
@@ -123,7 +123,7 @@ def load_units(path=None):
     for name in cp.sections():
         sec = cp[name]
         u = {'name': name}
-        for side in ('54', '612'):
+        for side in ('54', '618'):
             def get(key, default=''):
                 return sec.get(f'{side}.{key}', sec.get(key, default))
             u[side] = {
@@ -166,7 +166,7 @@ def ref_units_line(units, ref):
 
 
 def probe_hash():
-    """the shims and the probe version: what makes a 5.4 and a 6.12 dump comparable"""
+    """the shims and the probe version: what makes a 5.4 and a 6.18 dump comparable"""
     h = hashlib.sha256(f'probe {PROBE_VERSION}'.encode())
     base = os.path.join(HERE, 'shim')
     for dp, dn, fn in sorted(os.walk(base)):
@@ -596,7 +596,7 @@ class Env:
         # make headers: arm's unistd and arm64's sve_context are generated too,
         # nothing here needs them. linux/version.h, from the tree's Makefile
         # (taoyao-stock has none: its kernel is 5.4.289)
-        ver = {'54': (5, 4, 289), '612': (6, 12, 0)}[self.side]
+        ver = {'54': (5, 4, 289), '618': (6, 18, 0)}[self.side]
         mk = os.path.join(root, 'Makefile')
         if os.path.isfile(mk):
             t = open(mk, errors='replace').read(2000)
@@ -652,7 +652,7 @@ def probe_unit(env, unit, arch, roots):
                '-D__attribute_const__=', '-D__packed=__attribute__((packed))']
     cflags += ['-w', '-ferror-limit=0', '-fno-color-diagnostics', '-fno-caret-diagnostics']
     cflags += ['-D' + d for d in spec['define']]
-    if env.autoconf and side == '612':
+    if env.autoconf and side == '618':
         cflags += ['-include', env.autoconf]
 
     # headers: prelude, the unit's headers, then the extracted kernel headers
@@ -931,7 +931,7 @@ def load_allow(path):
     """allowlist.txt: KIND[@arch] KEY-GLOB[|GLOB...] STATUS REASON...
     STATUS ok = intended or harmless, known = a real difference, fix pending
     (the check passes but reports it as a warning), =NAME = renamed: the 5.4
-    value of KEY must be the 6.12 value of NAME (checked; a mismatch fails;
+    value of KEY must be the 6.18 value of NAME (checked; a mismatch fails;
     KEY is then a plain name, a member key may use =.member for a member of
     the same struct)."""
     rules = []
@@ -983,7 +983,7 @@ CONST_KINDS = ('IOC', 'DEF', 'ENUM')
 
 def comparable(d):
     """{(kind or CONST, key): (value, kind, unit)}: ioctl numbers, #defines and
-    enumerators are one namespace, compared by value (6.12 turned the binder
+    enumerators are one namespace, compared by value (6.18 turned the binder
     and ashmem ioctl #defines into enumerators for bindgen)."""
     out = {}
     for (kind, key), (val, unit) in d.items():
@@ -1037,7 +1037,7 @@ def compare(old, new, arches, rules):
 
 
 def alias_holds(old, new, k, key, other):
-    """5.4 value of key == 6.12 value of other (a renamed constant or member)"""
+    """5.4 value of key == 6.18 value of other (a renamed constant or member)"""
     o, n = comparable(old), comparable(new)
     if other.startswith('.') and '.' in key:
         other = key.split('.', 1)[0] + other
@@ -1088,7 +1088,7 @@ def type_of_key(kind, key):
     return t[len('typedef '):] if t.startswith('typedef ') else t
 
 
-def report(findings, old, new, arches, show_added=False, gh=False, title='', labels=('5.4', '6.12')):
+def report(findings, old, new, arches, show_added=False, gh=False, title='', labels=('5.4', '6.18')):
     lo, ln = labels
     users = users_index(next(iter(old.values()), {}))
     lines = []
@@ -1125,7 +1125,7 @@ def report(findings, old, new, arches, show_added=False, gh=False, title='', lab
                     s += '\n      carried by: ' + ', '.join(
                         sorted({f'{n}{" (pointer-typed: same number)" if p else ""}' for n, p, _ in c}))
             if f.get('alias_bad'):
-                s += f'\n      allowlist says renamed to {f["alias_bad"]}, but its 6.12 value differs'
+                s += f'\n      allowlist says renamed to {f["alias_bad"]}, but its 6.18 value differs'
             if f.get('rule'):
                 s += f'\n      allowlist:{f["rule"]["line"]}: {f["rule"]["reason"]}'
             lines.append('  ' + s)
@@ -1213,7 +1213,7 @@ def cmd_dump(a):
     return 1 if bad else 0
 
 
-def finish(findings, old, new, arches, a, title, rules, labels=('5.4', '6.12')):
+def finish(findings, old, new, arches, a, title, rules, labels=('5.4', '6.18')):
     text, counts = report(findings, old, new, arches, a.show_added, gh=a.github, title=title, labels=labels)
     print(text)
     for r in rules:
@@ -1271,13 +1271,13 @@ def cmd_check(a):
     refs = load_refs(units, a.arch, a.github)
     if refs is None:
         return 1
-    new, notes, desc = dump_tree(parse_trees(a.tree), '612', a.arch, a.config, units, a.jobs)
+    new, notes, desc = dump_tree(parse_trees(a.tree), '618', a.arch, a.config, units, a.jobs)
     bad = fatal(notes, a.github)
     rules = load_allow(a.allow)
     findings = compare(refs, new, a.arch, rules)
     los = [u['name'] for u in units if u['ref'] == 'los']
     which = '5.4 ref' + (f' (LineageOS 5.4 for {" ".join(los)}, stock for the rest)' if los else '')
-    title = f'UAPI ABI: 6.12 {desc.get("main", "")} vs {which} ({", ".join(a.arch)})'
+    title = f'UAPI ABI: 6.18 {desc.get("main", "")} vs {which} ({", ".join(a.arch)})'
     rc = finish(findings, refs, new, a.arch, a, title, rules)
     return 1 if bad else rc
 
@@ -1289,12 +1289,12 @@ def cmd_same(a):
     # a header the port adds is not in the base tree: what it defines is
     # newly added symbols are ignored in same-mode; only changed and removed
     # values can break that ROM
-    old, n1, d1 = dump_tree(base, '612', a.arch, a.config, units, a.jobs, allow_missing=True)
-    new, n2, d2 = dump_tree(trees, '612', a.arch, a.config, units, a.jobs, allow_missing=True)
+    old, n1, d1 = dump_tree(base, '618', a.arch, a.config, units, a.jobs, allow_missing=True)
+    new, n2, d2 = dump_tree(trees, '618', a.arch, a.config, units, a.jobs, allow_missing=True)
     bad = fatal(n1 + n2, a.github)
     rules = load_allow(a.allow)
     findings = compare(old, new, a.arch, rules)
-    title = (f'UAPI ABI: 6.12 {d2.get("main", "")} vs {d1.get("main", a.base_rev)} '
+    title = (f'UAPI ABI: 6.18 {d2.get("main", "")} vs {d1.get("main", a.base_rev)} '
              f'({", ".join(a.arch)}, {os.path.basename(a.config or "no config")})')
     rc = finish(findings, old, new, a.arch, a, title, rules, labels=(a.base_rev, 'patched'))
     return 1 if bad else rc
@@ -1329,7 +1329,7 @@ def main():
     common(p, allow=False)
     p = sub.add_parser('dump')
     p.add_argument('--tree', action='append', required=True)
-    p.add_argument('--side', default='612', choices=('54', '612'))
+    p.add_argument('--side', default='618', choices=('54', '618'))
     p.add_argument('--config')
     p.add_argument('-o', '--output', help='file (%%a = arch)')
     common(p, allow=False)

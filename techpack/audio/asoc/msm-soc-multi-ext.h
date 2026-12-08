@@ -3,7 +3,7 @@
  * Multi-value mixer controls (SOC_SINGLE_MULTI_EXT) as the msm-5.4 ASoC
  * core reported them.
  *
- * The 6.12 ASoC core has no snd_soc_info_multi_ext(), so the files that
+ * The 6.18 ASoC core has no snd_soc_info_multi_ext(), so the files that
  * define their own SOC_SINGLE_MULTI_EXT() put xcount in .max and xmax in
  * .platform_max of a struct soc_mixer_control. snd_soc_info_volsw() then
  * reports one value (two for a stereo control) with a maximum of

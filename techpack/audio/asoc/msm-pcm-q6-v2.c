@@ -40,7 +40,7 @@
 
 /*
  * The CONFIG_AUDIO_QGKI parts of this file are the compat_ioctl and
- * delay_blk ops of the msm-5.4 PCM core, which 6.12 does not have (the
+ * delay_blk ops of the msm-5.4 PCM core, which 6.18 does not have (the
  * 5.4 PCM core never called delay_blk either). With CONFIG_AUDIO_QGKI the
  * PCM core hands the 'U' ioctls of 64-bit and 32-bit callers to
  * msm_pcm_ioctl().

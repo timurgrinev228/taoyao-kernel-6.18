@@ -15,7 +15,7 @@
  * slaves are. On bind the slave asks the master for its logical device
  * number.
  *
- * Changes from 5.4, for this tree's SoundWire core and 6.12:
+ * Changes from 5.4, for this tree's SoundWire core and 6.18:
  *  - the private data is allocated once in probe instead of on every bind,
  *  - if the logical device number cannot be read yet, bind returns
  *    -EPROBE_DEFER (as the WCD938x slave driver of this tree does) instead

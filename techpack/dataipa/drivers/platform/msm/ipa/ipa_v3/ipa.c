@@ -1596,7 +1596,7 @@ static int ipa3_send_gsb_msg(unsigned long usr_param, uint8_t msg_type)
  * taoyao: the *_v2 rule ioctls carry the 5.4 element layout (msm_ipa.h,
  * CONFIG_IPA_VENDOR_54_COMPAT). Each handler copies rule_add_size bytes of a
  * user element into a zeroed internal element (struct ipa_*_rule_*_i), so
- * the 5.4 layout must be a prefix of the internal one; the members the 6.12
+ * the 5.4 layout must be a prefix of the internal one; the members the 6.18
  * driver has after it (TTL update, QoS class, skip ingress policing, IPA 5.x
  * features) are forced off, as a 5.4 ipacm cannot ask for them. The first
  * of them sits in the 5.4 struct's tail padding, which ipacm may not zero.

@@ -18,7 +18,7 @@
 #include <linux/ipv6.h>
 #include <linux/tcp.h>
 #include <linux/udp.h>
-/* 6.12: struct netdev_rx_queue and struct rps_map are no longer in netdevice.h */
+/* 6.18: struct netdev_rx_queue and struct rps_map are no longer in netdevice.h */
 #include <linux/netdevice.h>
 #include <net/netdev_rx_queue.h>
 #include <net/rps.h>

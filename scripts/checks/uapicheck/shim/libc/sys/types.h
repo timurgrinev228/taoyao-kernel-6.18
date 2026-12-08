@@ -1,5 +1,5 @@
 /* uapicheck shim: the few libc types the vendor UAPI headers use. The same
- * shim is used for the 5.4 and the 6.12 headers, so it cannot cause a
+ * shim is used for the 5.4 and the 6.18 headers, so it cannot cause a
  * difference; sizes follow bionic (ILP32 armv7, LP64 aarch64). */
 #ifndef _UAPICHECK_SYS_TYPES_H
 #define _UAPICHECK_SYS_TYPES_H

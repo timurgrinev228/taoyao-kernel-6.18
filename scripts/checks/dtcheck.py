@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Lightweight device tree sanity check for the taoyao 6.12 port.
+"""Lightweight device tree sanity check for the taoyao 6.18 port.
 
 It is not a replacement for dtc: it runs the C preprocessor over a base
 .dts and an overlay .dtso exactly like the kernel's DT build does, then

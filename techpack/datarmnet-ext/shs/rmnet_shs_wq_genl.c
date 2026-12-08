@@ -41,7 +41,7 @@ DATARMNETd81d2866ba),DATARMNETcfe22ed4d3(DATARMNET51b1ee5a68,DATARMNETc850634243
 DATARMNET0228d9f101,.version=DATARMNET0fa03ac25b,.maxattr=DATARMNETcecb35ee33,.
 policy=DATARMNET23b45455b1,.ops=DATARMNETf2d168ff8d,.n_ops=ARRAY_SIZE(
 DATARMNETf2d168ff8d),
-/* 6.12: keep the 5.4 behaviour (no check of genlmsghdr.reserved) for all of
+/* 6.18: keep the 5.4 behaviour (no check of genlmsghdr.reserved) for all of
  * the family's commands, as upstream did for the families of that time */
 .resv_start_op=DATARMNET5b3796e25a,};int DATARMNET5d4ca1da1c(struct genl_info*
 DATARMNET54338da2ff,int val){struct sk_buff*skb;void*msg_head;int rc;skb=

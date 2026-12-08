@@ -3,7 +3,7 @@
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
  *
  * msm_performance: userspace (QTI perf HAL) CPU frequency limits and
- * performance counters, ported from msm-5.4 to Linux 6.12.
+ * performance counters, ported from msm-5.4 to Linux 6.18.
  *
  * /sys/module/msm_performance/parameters/
  *   cpu_min_freq, cpu_max_freq	"cpu:freq cpu:freq ..." freq QoS limits

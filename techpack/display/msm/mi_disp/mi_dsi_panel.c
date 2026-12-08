@@ -4,7 +4,7 @@
  * Copyright (C) 2020 XiaoMi, Inc.
  *
  * Xiaomi panel features (local HBM for the under-display fingerprint, HBM,
- * doze brightness, dimming, DC, flat mode/GIR) on the 6.12 dsi_panel.
+ * doze brightness, dimming, DC, flat mode/GIR) on the 6.18 dsi_panel.
  */
 
 #define pr_fmt(fmt)	"mi-dsi-panel:[%s:%d] " fmt, __func__, __LINE__

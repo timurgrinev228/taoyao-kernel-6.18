@@ -51,7 +51,7 @@
 
 /*
  * The CONFIG_AUDIO_QGKI parts of this file (.dynamic_be and .async_ops of
- * the DAI links) are fields of the msm-5.4 ASoC core that 6.12 does not
+ * the DAI links) are fields of the msm-5.4 ASoC core that 6.18 does not
  * have: keep the GKI layout here.
  */
 #undef CONFIG_AUDIO_QGKI
@@ -7814,7 +7814,7 @@ static void msm_tfa98xx_select_dai_links(struct snd_soc_card *card)
 
 /*
  * The tfa98xx driver names its DAI "tfa98xx-aif-<i2c bus>-<addr>" (hex).
- * 5.4 hard-coded bus 1; on 6.12 the bus of qupv3_se3_i2c is a dynamic
+ * 5.4 hard-coded bus 1; on 6.18 the bus of qupv3_se3_i2c is a dynamic
  * number, so take it from the amplifier's i2c client. The names are kept
  * in static storage: the component arrays outlive a deferred probe.
  */

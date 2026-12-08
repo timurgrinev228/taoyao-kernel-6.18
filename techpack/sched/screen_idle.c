@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Copyright (C) 2026 Meddax <i@meru-ii.ru>.
+ * Copyright (C) 2026 timurgrinev228 <i@meru-ii.ru>.
  */
 
 /* Shallow CPU idle while the panel is on, deep idle once it is off or in low power */

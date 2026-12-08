@@ -114,7 +114,7 @@
 };
 
 /*
- * 5.4 also set &pm8350c_pwm_2 status "ok" (no consumer). On 6.12 the LPG
+ * 5.4 also set &pm8350c_pwm_2 status "ok" (no consumer). On 6.18 the LPG
  * channels are driven by the TRILED node of taoyao-leds.dtsi, which
  * disables pm8350c_pwm_2 so the channels are not bound twice.
  */
@@ -187,7 +187,7 @@
  */
 
 /*
- * 6.12 PON: pmk8350.dtsi has the upstream "qcom,pmk8350-pon" node; it is
+ * 6.18 PON: pmk8350.dtsi has the upstream "qcom,pmk8350-pon" node; it is
  * re-created under the 5.4 node name, which the vendor sepolicy uses to
  * label the power/volume-down key wakeup source (same as the PM7325B
  * common). As qpnp-power-on did on 5.4, qcom-pon registers that one wakeup
@@ -315,7 +315,7 @@
 };
 
 /*
- * Sensor id of msm_skin_therm in the 6.12 qmi-sensors driver
+ * Sensor id of msm_skin_therm in the 6.18 qmi-sensors driver
  * (QMI_TS_MSM_SKIN in drivers/thermal/qcom/qmi_sensors.h). msm-5.4 had it
  * at 30, which this tree's thermal_qti.h gives to QMI_QTM_THERM.
  */
@@ -358,9 +358,9 @@
 
 /*
  * Xiaomi's thermal daemon and HAL look the PMK8350 ADC_TM zones up by
- * their 5.4 names; yupik-pmic-overlay.dtsi gives them the 6.12 names, so
+ * their 5.4 names; yupik-pmic-overlay.dtsi gives them the 6.18 names, so
  * those are disabled and the 5.4 ones are put back on the same channels.
- * thermal-governor and wake-capable-sensor are kept from 5.4 (6.12
+ * thermal-governor and wake-capable-sensor are kept from 5.4 (6.18
  * ignores both).
  */
 &thermal_zones {
@@ -841,7 +841,7 @@
 };
 
 /*
- * 6.12 ADC_TM5 binding: reg is the ADC_TM channel, which is also the
+ * 6.18 ADC_TM5 binding: reg is the ADC_TM channel, which is also the
  * thermal sensor index the zones below use (5.4 used the VADC channel).
  */
 &pm7250b_adc_tm {
@@ -877,7 +877,7 @@
 &soc {
 	/*
 	 * led_l_therm was a polled-only sensor of the 5.4 "qcom,adc-tm5-iio"
-	 * device, which 6.12 does not have; generic-adc-thermal reads the
+	 * device, which 6.18 does not have; generic-adc-thermal reads the
 	 * same VADC channel on demand.
 	 */
 	pm7250b_led_l_therm_bridge: pm7250b_led_l_therm_bridge {
@@ -887,7 +887,7 @@
 		#thermal-sensor-cells = <0>;
 	};
 
-	/* 5.4 "thermal-message"; the 6.12 mi_thermal_interface looks this name up */
+	/* 5.4 "thermal-message"; the 6.18 mi_thermal_interface looks this name up */
 	thermal_message: mi_thermal_interface: mi-thermal-interface {
 		board-sensor = "VIRTUAL-SENSOR";
 	};
@@ -980,7 +980,7 @@
 };
 
 /*
- * The battery charger runs on the ADSP (pmic_glink). Xiaomi's 6.12
+ * The battery charger runs on the ADSP (pmic_glink). Xiaomi's 6.18
  * qti_battery_charger only checks that thermal levels exist and hands the
  * level index to the ADSP, so taoyao's 5.4 table is kept as it was.
  * qcom,wireless-charging-not-supported is not set: the 5.4 driver always

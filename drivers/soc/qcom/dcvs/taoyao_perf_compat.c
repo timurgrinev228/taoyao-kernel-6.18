@@ -102,7 +102,7 @@ static const char * const tpc_hw_name[NUM_DCVS_HW_TYPES] = {
 	[DCVS_LLCC]	= "LLCC",
 };
 
-/* Bounds and defaults matching 6.12 bwmon.c and 5.4 governor_bw_hwmon.c */
+/* Bounds and defaults matching 6.18 bwmon.c and 5.4 governor_bw_hwmon.c */
 static const struct tpc_tunable_spec tpc_tunable_specs[TAOYAO_BW_NR_TUNABLES] = {
 	[TAOYAO_BW_GUARD_BAND_MBPS]	= {    0U,  2000U,  100U },
 	[TAOYAO_BW_DECAY_RATE]		= {    0U,   100U,   90U },

@@ -2261,7 +2261,7 @@ static int init_and_start_bwmon(struct platform_device *pdev, struct bwmon *m)
 /*
  * taoyao: propagate legacy 5.4 bw_hwmon tunables written on
  * soc:qcom,cpu-cpu-llcc-bw and soc:qcom,cpu-llcc-ddr-bw into the live
- * 6.12 bwmon instance of the corresponding bus.
+ * 6.18 bwmon instance of the corresponding bus.
  */
 static int bwmon_taoyao_tunable(enum dcvs_hw_type hw, enum taoyao_bw_tunable id,
 				u32 *val, bool set)

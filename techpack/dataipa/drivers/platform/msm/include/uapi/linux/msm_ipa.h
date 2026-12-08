@@ -1032,7 +1032,7 @@ enum ipa_ipogre_event {
 };
 
 /*
- * 6.12's data-quota warning event, after the last 5.4 event (5.4 ipacm
+ * 6.18's data-quota warning event, after the last 5.4 event (5.4 ipacm
  * never asks for a warning limit: WAN_IOC_SET_DATA_QUOTA_WARNING is not
  * in its headers, so the event is never sent to it)
  */
@@ -1600,7 +1600,7 @@ enum ipa_hdr_proc_type {
 #ifdef CONFIG_MACH_XIAOMI_TAOYAO
 	/*
 	 * 5.4 numbers 13-17 (not implemented by this driver: rejected by
-	 * ipahal_get_proc_ctx_needed_len); 6.12's RTP streams follow them
+	 * ipahal_get_proc_ctx_needed_len); 6.18's RTP streams follow them
 	 */
 	IPA_HDR_PROC_WWAN_TO_ETHII_EX,
 	IPA_HDR_PROC_GRE_HEADER_ADD,

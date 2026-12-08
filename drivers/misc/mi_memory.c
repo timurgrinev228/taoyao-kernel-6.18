@@ -301,7 +301,7 @@ static ssize_t dump_string_desc_serial_show(struct device *dev,
 static DEVICE_ATTR_RO(dump_string_desc_serial);
 
 /*
- * Count the error bits of the values the 6.12 core keeps for one UIC error
+ * Count the error bits of the values the 6.18 core keeps for one UIC error
  * type (its last UFS_EVENT_HIST_LENGTH errors). The stock kernel declared
  * per-bit counters but never incremented them.
  */

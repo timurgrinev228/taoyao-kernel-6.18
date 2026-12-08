@@ -144,7 +144,7 @@
 	 * Primary MI2S lines (gpio97..100) shared by PRI_MI2S_RX (TFA9873/TFA9874
 	 * playback + handset) and PRI_MI2S_TX (I/V feedback). Managed via
 	 * msm-cdc-pinctrl under mi2s_intf_conf[PRIM_MI2S].ref_cnt in lahaina.c
-	 * so 6.12 ASoC component PM on dai_mi2s0_tx cannot sleep SCK/WS/SD1
+	 * so 6.18 ASoC component PM on dai_mi2s0_tx cannot sleep SCK/WS/SD1
 	 * when TX is closed or shuts down before RX.
 	 */
 	cdc_pri_mi2s_gpios: msm_cdc_pinctrl_pri {

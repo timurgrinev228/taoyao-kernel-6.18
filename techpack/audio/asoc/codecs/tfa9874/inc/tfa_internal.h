@@ -33,7 +33,7 @@ TFA_INTERNAL enum Tfa98xx_Error tfa98xx_wait_result(struct tfa_device *tfa, int 
 
 /*
  * Device operation setters, defined in tfa_init.c and called from tfa_dsp.c
- * (5.4 declared them in tfa_dsp.c only; 6.12 builds with -Wmissing-prototypes).
+ * (5.4 declared them in tfa_dsp.c only; 6.18 builds with -Wmissing-prototypes).
  */
 struct tfa_device_ops;
 void tfanone_ops(struct tfa_device_ops *ops);

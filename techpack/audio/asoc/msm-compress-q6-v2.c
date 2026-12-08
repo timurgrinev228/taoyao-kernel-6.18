@@ -45,17 +45,17 @@
 
 /*
  * The CONFIG_AUDIO_QGKI paths of this file (the drain wait in the driver)
- * need the msm-5.4 compress core; the 6.12 core waits for the drain itself
+ * need the msm-5.4 compress core; the 6.18 core waits for the drain itself
  * (snd_compr_drain_notify) and has the pause in draining: keep the GKI
  * paths here.
  *
- * What the msm-5.4 audio HALs need and the 6.12 core can serve with
+ * What the msm-5.4 audio HALs need and the 6.18 core can serve with
  * CONFIG_AUDIO_QGKI stays on (MSM_COMPR_5_4_HAL_ABI):
  *  - SNDRV_COMPRESS_SET_NEXT_TRACK_PARAM, through the
  *    snd_compr_stream.set_next_track_param hook (sound/core),
  *  - the 5.4 meaning of the three u32 words after snd_codec.options: the
  *    5.4 HALs write compr_passthr to the first and the flags
- *    (COMPRESSED_TIMESTAMP_FLAG ...) to the second, while the 6.12 UAPI
+ *    (COMPRESSED_TIMESTAMP_FLAG ...) to the second, while the 6.18 UAPI
  *    names the first one pcm_format and starts reserved[] after it.
  */
 #if IS_ENABLED(CONFIG_AUDIO_QGKI)

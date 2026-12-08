@@ -125,7 +125,7 @@ do {                                                    \
 #if IS_ENABLED(CONFIG_AUDIO_QGKI)
 /*
  * The jack types msm-5.4 added to enum snd_jack_types under
- * CONFIG_AUDIO_QGKI (include/sound/jack.h), same bits. 6.12 leaves these
+ * CONFIG_AUDIO_QGKI (include/sound/jack.h), same bits. 6.18 leaves these
  * bits unused; like on 5.4 they are not input switches (only the first
  * SND_JACK_SWITCH_TYPES bits are), so a GND/MIC swapped plug reports no
  * headphone or microphone, and an HPH over-current is kept in hph_status.

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * Goodix under-display (FOD) fingerprint sensor driver, as Xiaomi ships it
- * for taoyao (taoyao-s-oss drivers/input/fingerprint/goodix_fod), on 6.12.
+ * for taoyao (taoyao-s-oss drivers/input/fingerprint/goodix_fod), on 6.18.
  *
  * Coypright (c) 2017 Goodix
  *

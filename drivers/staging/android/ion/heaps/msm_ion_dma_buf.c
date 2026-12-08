@@ -103,7 +103,7 @@ struct msm_ion_dma_buf_attachment {
 };
 
 /*
- * 5.4 kept this hint in struct device, set by of_dma_configure(); 6.12 has no
+ * 5.4 kept this hint in struct device, set by of_dma_configure(); 6.18 has no
  * such field, so read the same property here, on the node or any parent.
  */
 #define ION_HINT_CACHE_BITS	5
@@ -538,7 +538,7 @@ static int ion_sgl_sync_range(struct device *dev, struct scatterlist *sgl,
 
 		if (i > 0) {
 			/*
-			 * Only dma-direct devices skip this; on 6.12 devices behind
+			 * Only dma-direct devices skip this; on 6.18 devices behind
 			 * iommu-dma have no dma_ops either.
 			 */
 			if (!get_dma_ops(dev) && !use_dma_iommu(dev))

@@ -171,7 +171,7 @@
 	};
 };
 
-/* Panel power/blank events for the 6.12 Xiaomi helpers (see above) */
+/* Panel power/blank events for the 6.18 Xiaomi helpers (see above) */
 &mi_thermal_interface {
 	qcom,display-panels = <&dsi_l9_36_02_0b_dsc_cmd &dsi_l9_42_02_0a_dsc_cmd>;
 };

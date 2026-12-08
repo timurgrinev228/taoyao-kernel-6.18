@@ -1100,7 +1100,7 @@ int32_t q6core_avcs_load_unload_modules(struct avcs_load_unload_modules_payload
 	/*
 	 * Header, meminfo and the in-band payload. Not
 	 * sizeof(struct avcs_cmd_dynamic_modules): its load_unload_info[]
-	 * has two fixed entries on 6.12 (5.4: [0]), which would add 40
+	 * has two fixed entries on 6.18 (5.4: [0]), which would add 40
 	 * zero bytes to the packet.
 	 */
 	packet_size = sizeof(struct apr_hdr) +

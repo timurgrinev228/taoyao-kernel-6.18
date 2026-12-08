@@ -1,7 +1,7 @@
 # uapicheck reference: the 5.4 headers the taoyao vendor userspace was built with
 # trees: main=taoyao-stock (git HEAD 02e7f70258a4 + worktree); t=taoyao54 (git HEAD 5a2b44f81895 + worktree)
 # units: ion:a6d96ca412b8 ashmem:6e7d85e9baae binder:d63ae871fb22 ipa:0cbc599d0ec7 rmnet:3daf9d0df44f fastrpc:8669e4c1fc8f camera:0463d4b70e21 audio:b98b6c706083 compress:01bde3aa0902 elliptic:cb3a894a4cad display:c4560200f129 kgsl:9c7b13e519ee video:b08a2111d39b v4l2:51ae88f3c837 securemsm:29c7b7584a97 nl80211:d499155bf10f wlan-vendor:78fd6b84628a touch:5472ccd095cf fingerprint:2584d3d819d0 nfc:d9a0af18d3e9
-# probe: 4f31057f2c1c
+# probe: 6b2527e5614c
 # note: elliptic: techpack/audio/include/elliptic/elliptic_device.h: struct elliptic_device not probed (kernel-only types)
 # note: touch: drivers/input/touchscreen/xiaomi/xiaomi_touch.h: struct xiaomi_touch not probed (kernel-only types)
 # note: touch: drivers/input/touchscreen/xiaomi/xiaomi_touch.h: struct touch_event not probed (kernel-only types)

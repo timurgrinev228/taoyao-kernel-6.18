@@ -239,7 +239,7 @@
 /*
  * GPIO-switched LDOs of the wide sensor. On 5.4 these were
  * gpio-regulator@0/@1 under &soc with a dummy reg; here they are plain
- * fixed regulators at the root, matching the SM7325 6.12 camera board layout.
+ * fixed regulators at the root, matching the SM7325 6.18 camera board layout.
  * Dedicated default pinctrl states mux gpio106/gpio108 cleanly while
  * regulator-fixed owns their output state across shared eeprom/sensor consumers.
  */

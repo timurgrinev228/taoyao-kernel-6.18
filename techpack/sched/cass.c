@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (C) 2023-2025 Sultan Alsawaf <sultan@kerneltoast.com>.
- * Copyright (C) 2026 Meddax <i@meru-ii.ru>.
+ * Copyright (C) 2026 timurgrinev228 <i@meru-ii.ru>.
  */
 
 /* Capacity Aware Superset Scheduler placement and a busy-window clock floor on the vendor hooks */

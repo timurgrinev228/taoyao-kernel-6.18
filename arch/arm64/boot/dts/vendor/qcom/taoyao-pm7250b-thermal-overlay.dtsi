@@ -13,7 +13,7 @@
 
 /*
  * The CPU pause cooling devices under the msm-5.4 names of the cpu_isolate
- * cooling devices they replace (the 6.12 names were "thermal-pause-<mask>").
+ * cooling devices they replace (the 6.18 names were "thermal-pause-<mask>").
  */
 &cpu0_pause {
 	qcom,cdev-alias = "cpu-isolate0";
@@ -51,7 +51,7 @@
  * The PM8350C BCL level trips keep the hysteresis 0 of pm8350c.dtsi, not
  * the 1 of the 5.4 file. The level sensors read 0 or the status bit, and
  * the trip sits at 1. msm-5.4 step_wise released a trip once the
- * temperature was no longer above trip - hysteresis (strict ">"). The 6.12
+ * temperature was no longer above trip - hysteresis (strict ">"). The 6.18
  * core only releases it once the temperature is below trip - hysteresis.
  * With a hysteresis of 1 that is never true for a reading of 0, so the
  * mitigation (paused cores, CDSP, modem) would never be released.

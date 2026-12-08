@@ -4287,7 +4287,7 @@ EXPORT_SYMBOL(aw_cal_unmap_memory);
 #if IS_ENABLED(CONFIG_SND_SOC_TFA9874)
 /*
  * TFADSP message interface of the tfa98xx driver, from the 5.4 taoyao q6afe.c.
- * 6.12 changes: the ION buffer handle is map_data.mem_handle (5.4: dma_buf).
+ * 6.18 changes: the ION buffer handle is map_data.mem_handle (5.4: dma_buf).
  */
 
 /**

@@ -216,7 +216,7 @@
 				qcom,mdss-dsc-bit-per-pixel = <8>;
 				qcom,mdss-dsc-block-prediction-enable;
 				/*
-				 * 6.12: size the DSI link for RGB888 like 5.4 and the
+				 * 6.18: size the DSI link for RGB888 like 5.4 and the
 				 * bootloader do (no DATABUS_WIDEN for 10 bpc DSC).
 				 */
 				qcom,mdss-dsc-rgb888-link;
@@ -390,7 +390,7 @@
 				qcom,mdss-dsc-bit-per-pixel = <8>;
 				qcom,mdss-dsc-block-prediction-enable;
 				/*
-				 * 6.12: size the DSI link for RGB888 like 5.4 and the
+				 * 6.18: size the DSI link for RGB888 like 5.4 and the
 				 * bootloader do (no DATABUS_WIDEN for 10 bpc DSC).
 				 */
 				qcom,mdss-dsc-rgb888-link;

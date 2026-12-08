@@ -3,7 +3,7 @@
  * Copyright (c) 2020, The Linux Foundation. All rights reserved.
  *
  * SDPM clock monitor of the msm-5.4 kernel of the Xiaomi taoyao, ported to
- * Linux 6.12. It mirrors the rate of the listed clocks (and optionally of
+ * Linux 6.18. It mirrors the rate of the listed clocks (and optionally of
  * one CPU) in MHz into the SDPM CSR registers, so that the RDPM hardware
  * can estimate the rail power. Changes from msm-5.4:
  *  - notifier registration is devm managed and unwound on probe errors,

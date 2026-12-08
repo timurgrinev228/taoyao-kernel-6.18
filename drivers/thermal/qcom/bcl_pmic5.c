@@ -3,7 +3,7 @@
  * Copyright (c) 2018-2021, The Linux Foundation. All rights reserved.
  *
  * PMIC5 battery current limit (BCL) peripheral driver, as used by the
- * Xiaomi taoyao (SM7325) msm-5.4 kernel, ported to the Linux 6.12 thermal
+ * Xiaomi taoyao (SM7325) msm-5.4 kernel, ported to the Linux 6.18 thermal
  * API:
  *  - thermal_zone_of_sensor_register() -> devm_thermal_of_zone_register()
  *    with struct thermal_zone_device_ops and thermal_zone_device_priv(),
@@ -146,7 +146,7 @@ struct bcl_device {
 	void				*ipc_log;
 	bool				ibat_ccm_enabled;
 	/*
-	 * Per peripheral on 6.12: msm-5.4 kept these two flags in globals,
+	 * Per peripheral on 6.18: msm-5.4 kept these two flags in globals,
 	 * so the PMIC that probed last decided the scaling of both BCLs.
 	 */
 	bool				ibat_use_qg_adc;
@@ -551,7 +551,7 @@ static const struct thermal_zone_device_ops bcl_lvl_ops = {
 
 /*
  * msm-5.4 of-thermal registered a zone carrying "disable-thermal-zone"
- * in disabled mode. The 6.12 core ignores the property, so apply it to
+ * in disabled mode. The 6.18 core ignores the property, so apply it to
  * the zones this driver registers.
  */
 static void bcl_apply_dt_zone_mode(struct thermal_zone_device *tz)

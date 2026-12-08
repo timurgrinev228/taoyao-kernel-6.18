@@ -3,7 +3,7 @@
  * Copyright (c) 2019-2021, The Linux Foundation. All rights reserved.
  * Copyright (c) 2022, Qualcomm Innovation Center, Inc. All rights reserved.
  *
- * CPU pause cooling device for Linux 6.12 GKI.
+ * CPU pause cooling device for Linux 6.18 GKI.
  *
  * The msm-5.4 kernel of the Xiaomi taoyao mitigated the BCL and socd
  * thermal zones with cpu_isolate cooling devices (sched_isolate_cpu()),
@@ -14,7 +14,7 @@
  * interrupt and no power drawn by that core while the mitigation holds.
  *
  * Bindings:
- *  - "qcom,thermal-pause" (CLO 5.10+, used by the yupik 6.12 devicetree):
+ *  - "qcom,thermal-pause" (CLO 5.10+, used by the yupik 6.18 devicetree):
  *    each child names its CPUs in "qcom,cpus" and its cooling device in
  *    "qcom,cdev-alias" (default "thermal-pause-<cpumask in hex>"),
  *  - "qcom,cpu-isolate" (msm-5.4): each child names one CPU in "qcom,cpu",

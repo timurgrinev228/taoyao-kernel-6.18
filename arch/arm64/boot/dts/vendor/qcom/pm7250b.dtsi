@@ -31,7 +31,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		/* PON reasons were read by qpnp-power-on, which 6.12 lacks */
+		/* PON reasons were read by qpnp-power-on, which 6.18 lacks */
 		qcom,power-on@800 {
 			compatible = "qcom,qpnp-power-on";
 			reg = <0x800>;
@@ -416,7 +416,7 @@
 			#interrupt-cells = <2>;
 		};
 
-		/* The 6.12 PD PHY driver uses another binding; the ADSP runs PD */
+		/* The 6.18 PD PHY driver uses another binding; the ADSP runs PD */
 		pm7250b_pdphy: qcom,usb-pdphy@1700 {
 			compatible = "qcom,qpnp-pdphy";
 			reg = <0x1700 0x100>;

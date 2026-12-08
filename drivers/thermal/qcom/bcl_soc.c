@@ -3,7 +3,7 @@
  * Copyright (c) 2018-2020, The Linux Foundation. All rights reserved.
  *
  * Battery state of charge (socd) sensor of the msm-5.4 kernel of the
- * Xiaomi taoyao, ported to the Linux 6.12 thermal API. The sensor value is
+ * Xiaomi taoyao, ported to the Linux 6.18 thermal API. The sensor value is
  * the battery depletion in percent (100 - capacity) of the "battery" power
  * supply; of_thermal_handle_trip_temp() became thermal_zone_device_update()
  * and the msm-5.4 "disable-thermal-zone" property is honoured.

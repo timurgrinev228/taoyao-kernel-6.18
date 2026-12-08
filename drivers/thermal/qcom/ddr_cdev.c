@@ -3,7 +3,7 @@
  * Copyright (c) 2020, The Linux Foundation. All rights reserved.
  *
  * DDR bandwidth floor cooling device of the msm-5.4 kernel of the Xiaomi
- * taoyao, ported to Linux 6.12. State N places the peak bandwidth vote
+ * taoyao, ported to Linux 6.18. State N places the peak bandwidth vote
  * qcom,ddr-freq[N] on the node's interconnect path; the cooling device is
  * still named "ddr-cdev".
  */

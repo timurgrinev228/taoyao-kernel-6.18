@@ -3,7 +3,7 @@
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
  *
  * RDPM policy engine sensor of the msm-5.4 kernel of the Xiaomi taoyao,
- * ported to the Linux 6.12 thermal API: the sensor value is the mitigation
+ * ported to the Linux 6.18 thermal API: the sensor value is the mitigation
  * table index recommended by the hardware, of_thermal_handle_trip_temp()
  * became thermal_zone_device_update().
  */

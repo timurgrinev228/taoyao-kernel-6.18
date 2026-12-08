@@ -28118,9 +28118,9 @@ F:	include/uapi/linux/dqblk_xfs.h
 F:	include/uapi/linux/fsmap.h
 
 XIAOMI 12 LITE (TAOYAO) PLATFORM SUPPORT
-M:	Meddax <i@meru-ii.ru>
+M:	timurgrinev228 <i@meru-ii.ru>
 S:	Maintained
-T:	git https://github.com/Meddax/taoyao-kernel-6.12.git
+T:	git https://github.com/timurgrinev228/taoyao-kernel-6.18.git
 F:	Documentation/ABI/testing/sysfs-class-mi-display
 F:	Documentation/ABI/testing/sysfs-class-qcom-battery
 F:	anykernel/

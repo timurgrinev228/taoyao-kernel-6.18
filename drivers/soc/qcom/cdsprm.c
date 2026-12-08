@@ -8,7 +8,7 @@
  * for CPU L3 frequency and QoS along with Cx Limit management and
  * thermal cooling handling.
  *
- * Ported from msm-5.4 to Linux 6.12: the global CPU QoS request uses the
+ * Ported from msm-5.4 to Linux 6.18: the global CPU QoS request uses the
  * cpu_latency_qos API (PM_QOS_CPU_DMA_LATENCY is gone), the CDSP timetick
  * is compared with arch_timer_read_counter(), and the request manager
  * platform devices are populated once at the platform bus root so that
