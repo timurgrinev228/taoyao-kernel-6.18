@@ -325,7 +325,7 @@ ty_check_payload() {
   [ -s "$AKHOME/vmods/kernel.release" ] || ty_abort_clean "!! No 6.18 vmods/kernel.release in zip.";
   TY_KREL=$(head -n 1 "$AKHOME/vmods/kernel.release" | tr -d '\r ' );
   case "$TY_KREL" in
-    6.18.*-taoyao*) ;;
+    6.18.*) ;;
     *) ty_abort_clean "!! Bad kernel.release: $TY_KREL";;
   esac;
   ty_meta "taoyao-kernel: $TY_KREL";

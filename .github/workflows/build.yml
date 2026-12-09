@@ -186,7 +186,7 @@ jobs:
           echo "KSU_VARIANT=$IN_KSU" >> "$GITHUB_ENV"
           echo "KSU_REF=$KSU_REF" >> "$GITHUB_ENV"
           echo "REL_VER=$REL_VER" >> "$GITHUB_ENV"
-          echo "VER_SUFFIX=-v$REL_VER" >> "$GITHUB_ENV"
+          echo "VER_SUFFIX=-android17-0-g$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
 
       - name: Setup ccache (GitHub-hosted)
         if: runner.environment == 'github-hosted'
@@ -465,7 +465,7 @@ jobs:
             LLVM_IAS=1
             "CC=ccache clang"
             "LOCALVERSION=${VER_SUFFIX}"
-            KBUILD_BUILD_USER=timurgrinev228
+            KBUILD_BUILD_USER=spinach
             KBUILD_BUILD_HOST=taoyao
           )
           if [ -e drivers/kernelsu ]; then
@@ -804,8 +804,6 @@ jobs:
             printf '### SHA-256 Checksums\n```text\n'
             cat "dist/${ZIP_NOKSU}.sha256" "dist/${ZIP_STD}.sha256"
             printf '```\n\n'
-            printf '### Support Development\n'
-            printf 'Engineered by **MeruDevTools** (lead: `Meru_ii`) — [Support on Boosty](https://boosty.to/meru_ii)\n'
           } > "$NOTES_FILE"
 
           TITLE="Linux ${KVER} LTS — ${TAG_NAME}"
