@@ -415,6 +415,15 @@ static int handle_ucsi_notify(struct ucsi_dev *udev, void *data, size_t len)
 		complete(&udev->sync_write_ack);
 	}
 
+	/*
+	 * ucsi_sync_control_common() waits for ucsi->complete, which only
+	 * ucsi_notify_common() completes. Without this every synchronous
+	 * command -- including the SET_NOTIFICATION_ENABLE sent by
+	 * ucsi_init() right after the PPM reset -- times out after 5 s and
+	 * PPM init fails, so no Type-C port is ever registered.
+	 */
+	ucsi_notify_common(udev->ucsi, cci);
+
 	con_num = UCSI_CCI_CONNECTOR(cci);
 	pr_debug("con_num: %u num_connectors: %u\n", con_num,
 		udev->ucsi->cap.num_connectors);
