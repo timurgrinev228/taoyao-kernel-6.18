@@ -1273,7 +1273,19 @@ static void msm_vidc_buf_queue(struct vb2_buffer *vb2)
 	}
 }
 
+static void msm_vidc_wait_prepare(struct vb2_queue *q)
+{
+	(void)q;
+}
+
+static void msm_vidc_wait_finish(struct vb2_queue *q)
+{
+	(void)q;
+}
+
 static const struct vb2_ops msm_vidc_vb2q_ops = {
+	.wait_prepare = msm_vidc_wait_prepare,
+	.wait_finish = msm_vidc_wait_finish,
 	.queue_setup = msm_vidc_queue_setup,
 	.start_streaming = msm_vidc_start_streaming,
 	.buf_queue = msm_vidc_buf_queue,
