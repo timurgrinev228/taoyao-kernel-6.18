@@ -33,8 +33,8 @@ Xiaomi 12 Lite ships a frozen `msm-5.4` vendor partition (`super` / `vendor` / `
 
 Release archives are built in two variants:
 
-- **`taoyao-6.18-vX.Y.zip`**: Built with integrated **SukiSU-Nova** (`CONFIG_KSU=y`). Intended for setups without Magisk/APatch in `boot`.
-- **`taoyao-6.18-vX.Y-noksu.zip`**: Clean GKI kernel without KernelSU. Recommended for unrooted installations or setups using **Magisk** / **APatch** (existing Magisk ramdisk patches in `boot` are preserved automatically during installation).
+- **`taoyao-6.18.39.zip`**: Built with integrated **SukiSU-Nova** (`CONFIG_KSU=y`). Intended for setups without Magisk/APatch in `boot`.
+- **`taoyao-6.18.39-noksu.zip`**: Clean GKI kernel without KernelSU. Recommended for unrooted installations or setups using **Magisk** / **APatch** (existing Magisk ramdisk patches in `boot` are preserved automatically during installation).
 
 Verified across:
 - **Stock Xiaomi HyperOS & MIUI** (`EROFS` / `EXT4` `super`, `mi_ext` overlays)

@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: 'Release version X.Y[.Z] (e.g. 0.33 -> taoyao-6.18-v0.33.zip)'
+        description: 'Release version (e.g. 6.18.39 -> taoyao-6.18.39.zip)'
         required: true
-        default: '0.33'
+        default: '6.18.39'
         type: string
       ksu_variant:
         description: 'Build target'
@@ -44,7 +44,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-618-${{ github.ref }}-${{ inputs.release_version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '0.33' }}-${{ inputs.ksu_variant || 'both' }}
+  group: build-618-${{ github.ref }}-${{ inputs.release_version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '6.18.39' }}-${{ inputs.ksu_variant || 'both' }}
   cancel-in-progress: true
 
 env:
@@ -59,7 +59,7 @@ env:
 
 jobs:
   build:
-    name: taoyao ${{ (inputs.release_version && format('v{0}', inputs.release_version)) || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'v0.33' }} (${{ matrix.ksu_variant }})
+    name: taoyao ${{ (inputs.release_version && format('v{0}', inputs.release_version)) || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '6.18.39' }} (${{ matrix.ksu_variant }})
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && github.actor == 'timurgrinev228' && inputs.runner == 'self-hosted') && 'self-hosted' || 'ubuntu-24.04' }}
     timeout-minutes: 180
     strategy:
@@ -162,7 +162,7 @@ jobs:
           elif [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "${GITHUB_REF_NAME}" ]; then
             REL_VER="${GITHUB_REF_NAME#v}"
           else
-            REL_VER="0.33"
+            REL_VER="6.18.39"
           fi
           if ! printf '%s' "$REL_VER" | grep -Eq '^[0-9]{1,6}\.[0-9]{1,6}(\.[0-9]{1,6})?$'; then
             echo "Invalid release_version (expected X.Y or X.Y.Z): $REL_VER" >&2
@@ -690,7 +690,7 @@ jobs:
             printf 'version %s, commit %s\n' "$REL_VER" "$GIT_SHA12"
           } > "$STAGE/ak3/version"
 
-          ZIPNAME="taoyao-6.18-v${REL_VER}${KSU_SUFFIX}.zip"
+          ZIPNAME="taoyao-${REL_VER}${KSU_SUFFIX}.zip"
           (cd "$STAGE/ak3" && zip -r9q "$GITHUB_WORKSPACE/$ZIPNAME" .)
           sha256sum "$ZIPNAME" | tee "$ZIPNAME.sha256"
 
@@ -703,7 +703,7 @@ jobs:
 
           echo "ZIPNAME=$ZIPNAME" >> "$GITHUB_ENV"
           echo "ARTNAME=kernel-${ZIPNAME%.zip}" >> "$GITHUB_ENV"
-          echo "DBGNAME=kernel-debug-v${REL_VER}-${DBG_TAG}" >> "$GITHUB_ENV"
+          echo "DBGNAME=kernel-debug-${REL_VER}-${DBG_TAG}" >> "$GITHUB_ENV"
           rm -rf out "$STAGE"
 
       - name: Upload flashable zip
@@ -750,7 +750,7 @@ jobs:
       - name: Download flashable archives
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: kernel-taoyao-6.18-*
+          pattern: kernel-taoyao-*
           merge-multiple: true
           path: dist
 
@@ -775,8 +775,8 @@ jobs:
           KSU_SHORT="${DEFAULT_KSU_SHA:0:8}"
 
           cd dist
-          ZIP_NOKSU="taoyao-6.18-v${REL_VER}-noksu.zip"
-          ZIP_STD="taoyao-6.18-v${REL_VER}.zip"
+          ZIP_NOKSU="taoyao-${REL_VER}-noksu.zip"
+          ZIP_STD="taoyao-${REL_VER}.zip"
           for f in "$ZIP_NOKSU" "${ZIP_NOKSU}.sha256" "$ZIP_STD" "${ZIP_STD}.sha256"; do
             if [ ! -s "$f" ]; then
               echo "Missing expected release asset: $f" >&2
