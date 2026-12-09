@@ -7313,6 +7313,14 @@ static int dwc3_msm_probe(struct platform_device *pdev)
 	mdwc->dp_state = DP_NONE;
 
 	mdwc->force_disconnect = false;
+
+	/*
+	 * Kick the DRD state machine from probe.  With a role switch
+	 * registered, the extcon path does not schedule sm_work on its own,
+	 * so dwc3_msm_core_init() never runs, the dwc3 child is never
+	 * populated and no UDC appears (USB stays charge-only).
+	 */
+	queue_work(mdwc->sm_usb_wq, &mdwc->sm_work);
 	return 0;
 
 put_dwc3:
