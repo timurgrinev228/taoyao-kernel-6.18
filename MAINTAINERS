@@ -28118,7 +28118,7 @@ F:	include/uapi/linux/dqblk_xfs.h
 F:	include/uapi/linux/fsmap.h
 
 XIAOMI 12 LITE (TAOYAO) PLATFORM SUPPORT
-M:	spinach
+M:	timurgrinev228
 S:	Maintained
 T:	git https://github.com/timurgrinev228/taoyao-kernel-6.18.git
 F:	Documentation/ABI/testing/sysfs-class-mi-display

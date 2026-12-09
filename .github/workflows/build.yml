@@ -465,7 +465,7 @@ jobs:
             LLVM_IAS=1
             "CC=ccache clang"
             "LOCALVERSION=${VER_SUFFIX}"
-            KBUILD_BUILD_USER=spinach
+            KBUILD_BUILD_USER=timurgrinev228
             KBUILD_BUILD_HOST=taoyao
           )
           if [ -e drivers/kernelsu ]; then
