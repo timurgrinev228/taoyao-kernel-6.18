@@ -389,6 +389,7 @@ static int ufs_qcom_phy_qmp_v4_probe(struct platform_device *pdev)
 		sizeof(phy->common_cfg.name));
 
 out:
+	dev_info(dev, "TAOYAO-DBG ufs phy probe ret=%d\n", err);
 	return err;
 }
 

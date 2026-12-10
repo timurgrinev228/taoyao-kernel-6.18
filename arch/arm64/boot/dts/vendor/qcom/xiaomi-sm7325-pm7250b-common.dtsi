@@ -1003,8 +1003,6 @@
 };
 
 &ufshc_mem {
-	vdd-hba-supply = <&gcc_ufs_phy_gdsc>;
-	vdd-hba-fixed-regulator;
 
 	vcc-supply = <&L7B>;
 	vcc-voltage-level = <2504000 2952000>;
