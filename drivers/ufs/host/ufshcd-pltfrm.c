@@ -670,12 +670,14 @@ int ufshcd_pltfrm_init(struct platform_device *pdev,
 	hba->vops = vops;
 
 	err = ufshcd_parse_clock_info(hba);
+	dev_info(dev, "TAOYAO-DBG pltfrm clocks ret=%d\n", err);
 	if (err) {
 		dev_err(dev, "%s: clock parse failed %d\n",
 				__func__, err);
 		return err;
 	}
 	err = ufshcd_parse_regulator_info(hba);
+	dev_info(dev, "TAOYAO-DBG pltfrm vregs ret=%d\n", err);
 	if (err) {
 		dev_err(dev, "%s: regulator init failed %d\n",
 				__func__, err);
@@ -687,12 +689,14 @@ int ufshcd_pltfrm_init(struct platform_device *pdev,
 	ufshcd_parse_static_tx_eq_settings(hba);
 
 	err = ufshcd_parse_operating_points(hba);
+	dev_info(dev, "TAOYAO-DBG pltfrm opp ret=%d\n", err);
 	if (err) {
 		dev_err(dev, "%s: OPP parse failed %d\n", __func__, err);
 		return err;
 	}
 
 	err = ufshcd_init(hba, mmio_base, irq);
+	dev_info(dev, "TAOYAO-DBG pltfrm hcd init ret=%d\n", err);
 	if (err) {
 		dev_err_probe(dev, err, "Initialization failed with error %d\n",
 			      err);
