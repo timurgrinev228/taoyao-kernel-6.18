@@ -919,12 +919,16 @@ static int ufs_qcom_icc_set_bw(struct ufs_qcom_host *host, u32 mem_bw, u32 cfg_b
 	struct device *dev = host->hba->dev;
 	int ret;
 
-	ret = icc_set_bw(host->icc_ddr, 0, mem_bw);
-	if (ret < 0) {
-		dev_err(dev, "failed to set bandwidth request: %d\n", ret);
-		return ret;
+	if (host->icc_ddr) {
+		ret = icc_set_bw(host->icc_ddr, 0, mem_bw);
+		if (ret < 0) {
+			dev_err(dev, "failed to set bandwidth request: %d\n", ret);
+			return ret;
+		}
 	}
 
+	if (!host->icc_cpu)
+		return 0;
 	ret = icc_set_bw(host->icc_cpu, 0, cfg_bw);
 	if (ret < 0) {
 		dev_err(dev, "failed to set bandwidth request: %d\n", ret);
@@ -1538,14 +1542,18 @@ static int ufs_qcom_icc_init(struct ufs_qcom_host *host)
 	int ret;
 
 	host->icc_ddr = devm_of_icc_get(dev, "ufs-ddr");
-	if (IS_ERR(host->icc_ddr))
-		return dev_err_probe(dev, PTR_ERR(host->icc_ddr),
-				    "failed to acquire interconnect path\n");
+	if (IS_ERR(host->icc_ddr)) {
+		dev_warn(dev, "ufs-ddr path unavailable (%ld), continuing without ICC vote\n",
+			 PTR_ERR(host->icc_ddr));
+		host->icc_ddr = NULL;
+	}
 
 	host->icc_cpu = devm_of_icc_get(dev, "cpu-ufs");
-	if (IS_ERR(host->icc_cpu))
-		return dev_err_probe(dev, PTR_ERR(host->icc_cpu),
-				    "failed to acquire interconnect path\n");
+	if (IS_ERR(host->icc_cpu)) {
+		dev_warn(dev, "cpu-ufs path unavailable (%ld), continuing without ICC vote\n",
+			 PTR_ERR(host->icc_cpu));
+		host->icc_cpu = NULL;
+	}
 
 	/*
 	 * Set Maximum bandwidth vote before initializing the UFS controller and
