@@ -2972,6 +2972,8 @@ static int ufs_qcom_probe(struct platform_device *pdev)
 	const struct ufs_hba_variant_ops *vops;
 	const struct ufs_qcom_drvdata *drvdata = device_get_match_data(dev);
 
+	dev_info(dev, "TAOYAO-DBG ufs probe enter\n");
+
 	if (drvdata && drvdata->vops)
 		vops = drvdata->vops;
 	else
@@ -2979,6 +2981,7 @@ static int ufs_qcom_probe(struct platform_device *pdev)
 
 	/* Perform generic probe */
 	err = ufshcd_pltfrm_init(pdev, vops);
+	dev_info(dev, "TAOYAO-DBG ufs pltfrm init ret=%d\n", err);
 	if (err)
 		return dev_err_probe(dev, err, "ufshcd_pltfrm_init() failed\n");
 

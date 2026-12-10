@@ -226,6 +226,7 @@ static int qcom_icc_rpmh_configure_qos(struct qcom_icc_provider *qp)
 
 int qcom_icc_rpmh_probe(struct platform_device *pdev)
 {
+	dev_info(&pdev->dev, "TAOYAO-DBG qnoc probe enter\n");
 	const struct qcom_icc_desc *desc;
 	struct device *dev = &pdev->dev;
 	struct icc_onecell_data *data;
@@ -343,6 +344,7 @@ skip_qos_config:
 		goto err_remove_nodes;
 
 	platform_set_drvdata(pdev, qp);
+	dev_info(dev, "TAOYAO-DBG qnoc provider registered\n");
 
 	/* Populate child NoC devices if any */
 	if (of_get_child_count(dev->of_node) > 0) {
@@ -354,6 +356,7 @@ skip_qos_config:
 	return 0;
 
 err_deregister_provider:
+	dev_info(dev, "TAOYAO-DBG qnoc probe ret=%d\n", ret);
 	icc_provider_deregister(provider);
 err_remove_nodes:
 	icc_nodes_remove(provider);

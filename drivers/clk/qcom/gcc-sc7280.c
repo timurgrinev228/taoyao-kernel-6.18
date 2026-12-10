@@ -3507,7 +3507,9 @@ static int gcc_sc7280_probe(struct platform_device *pdev)
 
 	fixup_for_yupik();
 
-	return qcom_cc_really_probe(&pdev->dev, &gcc_sc7280_desc, regmap);
+	ret = qcom_cc_really_probe(&pdev->dev, &gcc_sc7280_desc, regmap);
+	dev_info(&pdev->dev, "TAOYAO-DBG gcc probe ret=%d\n", ret);
+	return ret;
 }
 
 static struct platform_driver gcc_sc7280_driver = {

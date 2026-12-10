@@ -361,6 +361,7 @@ static struct ufs_qcom_phy_specific_ops phy_v4_ops = {
 
 static int ufs_qcom_phy_qmp_v4_probe(struct platform_device *pdev)
 {
+	dev_info(&pdev->dev, "TAOYAO-DBG ufs phy probe enter\n");
 	struct device *dev = &pdev->dev;
 	struct phy *generic_phy;
 	struct ufs_qcom_phy_qmp_v4 *phy;
