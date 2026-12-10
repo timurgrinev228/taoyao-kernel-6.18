@@ -1578,6 +1578,7 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 	struct ufs_clk_info *clki;
 	const struct ufs_qcom_drvdata *drvdata = of_device_get_match_data(hba->dev);
 
+	dev_info(dev, "TAOYAO-DBG ufs_qcom_init enter\n");
 	host = devm_kzalloc(dev, sizeof(*host), GFP_KERNEL);
 	if (!host)
 		return -ENOMEM;
@@ -1605,6 +1606,7 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 
 	if (!has_acpi_companion(dev)) {
 		host->generic_phy = devm_phy_get(dev, "ufsphy");
+		dev_info(dev, "TAOYAO-DBG ufs_qcom_init phy=%d\n", IS_ERR(host->generic_phy) ? (int)PTR_ERR(host->generic_phy) : 0);
 		if (IS_ERR(host->generic_phy)) {
 			err = dev_err_probe(dev, PTR_ERR(host->generic_phy), "Failed to get PHY\n");
 			goto out_variant_clear;
@@ -1612,6 +1614,7 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 	}
 
 	err = ufs_qcom_icc_init(host);
+	dev_info(dev, "TAOYAO-DBG ufs_qcom_init icc=%d\n", err);
 	if (err)
 		goto out_variant_clear;
 
@@ -1683,6 +1686,7 @@ static int ufs_qcom_fw_managed_init(struct ufs_hba *hba)
 	struct ufs_qcom_host *host;
 	int err;
 
+	dev_info(dev, "TAOYAO-DBG ufs_qcom_init enter\n");
 	host = devm_kzalloc(dev, sizeof(*host), GFP_KERNEL);
 	if (!host)
 		return -ENOMEM;

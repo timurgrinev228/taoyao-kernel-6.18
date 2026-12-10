@@ -10047,14 +10047,17 @@ static int ufshcd_hba_init(struct ufs_hba *hba)
 	 * of the initialization here.
 	 */
 	err = ufshcd_init_hba_vreg(hba);
+	dev_info(hba->dev, "TAOYAO-DBG hbainit hba_vreg=%d\n", err);
 	if (err)
 		goto out;
 
 	err = ufshcd_setup_hba_vreg(hba, true);
+	dev_info(hba->dev, "TAOYAO-DBG hbainit setup_hba_vreg=%d\n", err);
 	if (err)
 		goto out;
 
 	err = ufshcd_init_clocks(hba);
+	dev_info(hba->dev, "TAOYAO-DBG hbainit init_clocks=%d\n", err);
 	if (err)
 		goto out_disable_hba_vreg;
 
@@ -10062,18 +10065,22 @@ static int ufshcd_hba_init(struct ufs_hba *hba)
 		hba->dev_ref_clk_freq = ufshcd_parse_ref_clk_property(hba);
 
 	err = ufshcd_setup_clocks(hba, true);
+	dev_info(hba->dev, "TAOYAO-DBG hbainit setup_clocks=%d\n", err);
 	if (err)
 		goto out_disable_hba_vreg;
 
 	err = ufshcd_init_vreg(hba);
+	dev_info(hba->dev, "TAOYAO-DBG hbainit init_vreg=%d\n", err);
 	if (err)
 		goto out_disable_clks;
 
 	err = ufshcd_setup_vreg(hba, true);
+	dev_info(hba->dev, "TAOYAO-DBG hbainit setup_vreg=%d\n", err);
 	if (err)
 		goto out_disable_clks;
 
 	err = ufshcd_variant_hba_init(hba);
+	dev_info(hba->dev, "TAOYAO-DBG hbainit variant_init=%d\n", err);
 	if (err)
 		goto out_disable_vreg;
 
