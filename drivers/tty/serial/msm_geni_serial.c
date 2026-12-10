@@ -7050,15 +7050,18 @@ static int msm_geni_serial_sys_suspend(struct device *dev)
 
 		mutex_lock(&tty_port->mutex);
 		if (!pm_runtime_status_suspended(dev)) {
-			dev_err(dev, "%s:Active runtime-PM vote; ioctl_cnt %d usage_count %d\n",
+			/* A client (e.g. Bluetooth) may hold a runtime PM vote.
+			 * That is not a reason to abort system suspend for every
+			 * device: allow the suspend and let runtime PM put the
+			 * serial engine back to sleep on resume.
+			 */
+			dev_warn(dev, "%s:Active runtime-PM vote; ioctl_cnt %d usage_count %d\n",
 					__func__, port->ioctl_count,
 					atomic_read(&dev->power.usage_count));
 			UART_LOG_DBG(port->ipc_log_pwr, dev,
 				"%s:Active runtime-PM vote; ioctl_cnt %d usage_count %d\n",
 					__func__, port->ioctl_count,
 					atomic_read(&dev->power.usage_count));
-			mutex_unlock(&tty_port->mutex);
-			return -EBUSY;
 		}
 		UART_LOG_DBG(port->ipc_log_pwr, dev, "%s end %d\n", __func__, true);
 		mutex_unlock(&tty_port->mutex);
