@@ -3473,9 +3473,6 @@ static void fixup_for_yupik(void)
 	gcc_sc7280_desc.clks[GCC_WPSS_AHB_CLK] = NULL;
 	gcc_sc7280_desc.clks[GCC_WPSS_AHB_BDG_MST_CLK] = NULL;
 	gcc_sc7280_desc.clks[GCC_WPSS_RSCP_CLK] = NULL;
-
-	gcc_sc7280_desc.gdscs = NULL;
-	gcc_sc7280_desc.num_gdscs = 0;
 }
 
 static int gcc_sc7280_probe(struct platform_device *pdev)
