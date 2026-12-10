@@ -1659,6 +1659,14 @@ static int ufs_qcom_init(struct ufs_hba *hba)
 	if (err)
 		goto out_variant_clear;
 
+	/* UPD: 7.3 setup_clocks powers the PHY before power_up_sequence
+	 * runs phy_init, leaving phy vregs uninitialized (NULL). Init here. */
+	err = phy_init(host->generic_phy);
+	if (err) {
+		dev_err(dev, "%s: phy init failed, err=%d\n", __func__, err);
+		goto out_variant_clear;
+	}
+
 	ufs_qcom_setup_clocks(hba, true, POST_CHANGE);
 
 	ufs_qcom_get_default_testbus_cfg(host);
