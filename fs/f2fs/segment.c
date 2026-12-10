@@ -17,6 +17,7 @@
 #include <linux/freezer.h>
 #include <linux/sched/signal.h>
 #include <linux/random.h>
+#include <linux/fserror.h>
 
 #include "f2fs.h"
 #include "segment.h"
@@ -766,8 +767,6 @@ init_thread:
 		return err;
 	}
 
-	set_user_nice(fcc->f2fs_issue_flush, MIN_NICE);
-
 	return 0;
 }
 
@@ -1347,7 +1346,7 @@ static int __submit_discard_cmd(struct f2fs_sb_info *sbi,
 	if (dc->state != D_PREP)
 		return 0;
 
-	if (is_sbi_flag_set(sbi, SBI_NEED_FSCK) || f2fs_is_suspending(sbi))
+	if (is_sbi_flag_set(sbi, SBI_NEED_FSCK))
 		return 0;
 
 #ifdef CONFIG_BLK_DEV_ZONED
@@ -1663,7 +1662,7 @@ static void __issue_discard_cmd_orderly(struct f2fs_sb_info *sbi,
 		if (dc->state != D_PREP)
 			goto next;
 
-		if (f2fs_is_suspending(sbi))
+		if (*issued > 0 && unlikely(freezing(current)))
 			break;
 
 		if (dpolicy->io_aware && !is_idle(sbi, DISCARD_TIME)) {
@@ -1736,7 +1735,7 @@ retry:
 		list_for_each_entry_safe(dc, tmp, pend_list, list) {
 			f2fs_bug_on(sbi, dc->state != D_PREP);
 
-			if (f2fs_is_suspending(sbi)) {
+			if (issued > 0 && unlikely(freezing(current))) {
 				suspended = true;
 				break;
 			}
@@ -2057,8 +2056,7 @@ static int issue_discard_thread(void *data)
 			continue;
 		if (kthread_should_stop())
 			return 0;
-		if (f2fs_is_suspending(sbi) ||
-			is_sbi_flag_set(sbi, SBI_NEED_FSCK) ||
+		if (is_sbi_flag_set(sbi, SBI_NEED_FSCK) ||
 			!atomic_read(&dcc->discard_cmd_cnt)) {
 			wait_ms = dpolicy.max_interval;
 			continue;
@@ -3061,6 +3059,7 @@ got_it:
 	/* set it as dirty segment in free segmap */
 	if (test_bit(segno, free_i->free_segmap)) {
 		ret = -EFSCORRUPTED;
+		fserror_report_metadata(sbi->sb, -EFSCORRUPTED, GFP_NOFS);
 		f2fs_stop_checkpoint(sbi, false, STOP_CP_REASON_CORRUPTED_FREE_BITMAP);
 		goto out_unlock;
 	}
@@ -4173,8 +4172,6 @@ static void do_write_block(struct f2fs_summary *sum, struct f2fs_io_info *fio)
 				"%s Failed to allocate data block, ino:%u, index:%lu, type:%d, old_blkaddr:0x%x, new_blkaddr:0x%x, err:%d",
 				__func__, fio->ino, folio->index, type,
 				fio->old_blkaddr, fio->new_blkaddr, err);
-			if (fscrypt_inode_uses_fs_layer_crypto(folio->mapping->host))
-				fscrypt_finalize_bounce_page(&fio->encrypted_page);
 			folio_end_writeback(folio);
 		}
 		f2fs_bug_on(fio->sbi, !is_set_ckpt_flags(fio->sbi,
@@ -5905,10 +5902,9 @@ int f2fs_build_segment_manager(struct f2fs_sb_info *sbi)
 		sm_info->rec_prefree_segments = DEF_MAX_RECLAIM_PREFREE_SEGMENTS;
 
 	if (!f2fs_lfs_mode(sbi))
-		sm_info->ipu_policy = BIT(F2FS_IPU_SSR) | BIT(F2FS_IPU_UTIL) |
-				      BIT(F2FS_IPU_FSYNC);
-	sm_info->min_ipu_util = 25;
-	sm_info->min_fsync_blocks = 32;
+		sm_info->ipu_policy = BIT(F2FS_IPU_FSYNC);
+	sm_info->min_ipu_util = DEF_MIN_IPU_UTIL;
+	sm_info->min_fsync_blocks = DEF_MIN_FSYNC_BLOCKS;
 	sm_info->min_seq_blocks = BLKS_PER_SEG(sbi);
 	sm_info->min_hot_blocks = DEF_MIN_HOT_BLOCKS;
 	sm_info->min_ssr_sections = reserved_sections(sbi);

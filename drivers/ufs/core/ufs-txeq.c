@@ -1073,7 +1073,7 @@ static int __ufshcd_tx_eqtr(struct ufs_hba *hba,
 			    struct ufs_pa_layer_attr *pwr_mode)
 {
 	struct ufshcd_tx_eqtr_data *eqtr_data  __free(kfree) =
-		kzalloc(sizeof(*eqtr_data), GFP_KERNEL);
+		kzalloc_obj(*eqtr_data);
 	struct tx_eqtr_iter h_iter = {};
 	struct tx_eqtr_iter d_iter = {};
 	u32 gear = pwr_mode->gear_tx;
@@ -1349,6 +1349,7 @@ int ufshcd_config_tx_eq_settings(struct ufs_hba *hba,
 
 		/* Mark TX Equalization settings as valid */
 		params->is_valid = true;
+		params->is_trained = true;
 		/* TX EQTR succeeds, clear from_dt flag */
 		params->from_dt = false;
 		params->is_applied = false;
@@ -1577,8 +1578,7 @@ static void ufshcd_update_tx_eq_settings_attrs(struct ufs_hba *hba, u8 gear)
 	int ret;
 
 	params = &hba->tx_eq_params[gear - 1];
-	if (!params->is_valid || !params->eqtr_record ||
-	    !params->eqtr_record->last_record_index)
+	if (!params->is_valid || !params->is_trained)
 		return;
 
 	for (lane = 0; lane < UFS_MAX_LANES; lane++) {

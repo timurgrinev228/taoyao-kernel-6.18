@@ -8,6 +8,7 @@
 #include <asm/kvm_hyp.h>
 #include <asm/kvm_hypevents.h>
 #include <asm/kvm_mmu.h>
+#include <asm/kvm_pkvm_module.h>
 #include <linux/kvm_host.h>
 #include <uapi/linux/psci.h>
 
@@ -87,7 +88,7 @@ static unsigned long psci_call(unsigned long fn, unsigned long arg0,
 {
 	struct arm_smccc_res res;
 
-	arm_smccc_1_1_smc(fn, arg0, arg1, arg2, &res);
+	hyp_smccc_1_1_smc(fn, arg0, arg1, arg2, &res);
 	return res.a0;
 }
 
@@ -175,7 +176,6 @@ static int psci_cpu_suspend(u64 func_id, struct kvm_cpu_context *host_ctxt)
 	DECLARE_REG(u64, power_state, host_ctxt, 1);
 	DECLARE_REG(unsigned long, pc, host_ctxt, 2);
 	DECLARE_REG(unsigned long, r0, host_ctxt, 3);
-	int ret;
 
 	struct psci_boot_args *boot_args;
 	struct kvm_nvhe_init_params *init_params;
@@ -196,11 +196,9 @@ static int psci_cpu_suspend(u64 func_id, struct kvm_cpu_context *host_ctxt)
 	 * Will either return if shallow sleep state, or wake up into the entry
 	 * point if it is a deep sleep state.
 	 */
-	ret = psci_call(func_id, power_state,
-			__hyp_pa(&kvm_hyp_cpu_resume),
-			__hyp_pa(init_params));
-
-	return ret;
+	return psci_call(func_id, power_state,
+			 __hyp_pa(&kvm_hyp_cpu_resume),
+			 __hyp_pa(init_params));
 }
 
 static int psci_system_suspend(u64 func_id, struct kvm_cpu_context *host_ctxt)
@@ -254,43 +252,68 @@ static void psci_handle_late_cpu(struct kvm_cpu_context *host_ctxt)
 	kvm_init_host_cpu_context(host_ctxt);
 	kvm_init_host_debug_data();
 
+	/*
+	 * Sanitised, not local: the condition the EL2 copy of
+	 * finalise_el2_state() cleared this CPU's MPAM traps under.
+	 */
+	if (id_aa64pfr0_mpam(id_aa64pfr0_el1_sys_val) ||
+	    id_aa64pfr1_mpamfrac(id_aa64pfr1_el1_sys_val)) {
+		host_data_set_flag(HAS_MPAM);
+		if (read_sysreg_s(SYS_MPAMIDR_EL1) & MPAMIDR_EL1_HAS_HCR)
+			host_data_set_flag(HAS_MPAM_HCR);
+	}
 	psci_relax_late_cpu_vector();
 
 	host_data_clear_flag(PKVM_LATE_CPU);
 }
 
-asmlinkage void __noreturn __kvm_host_psci_cpu_entry(bool is_cpu_on)
+static void __noreturn __kvm_host_psci_cpu_entry(unsigned long pc, unsigned long r0)
 {
-	struct psci_boot_args *boot_args;
-	struct kvm_cpu_context *host_ctxt;
+	struct kvm_cpu_context *host_ctxt = host_data_ptr(host_ctxt);
 
-	__hyp_enter();
-
-	host_ctxt = host_data_ptr(host_ctxt);
+	trace_hyp_enter(host_ctxt, HYP_REASON_PSCI);
+	__pkvm_unmask_serror();
 
 	psci_handle_late_cpu(host_ctxt);
 
 	if (static_branch_unlikely(&kvm_vgic_global_state.gicv3_cpuif))
 		__vgic_v3_init_lrs();
 
-	if (is_cpu_on)
-		boot_args = this_cpu_ptr(&cpu_on_args);
-	else
-		boot_args = this_cpu_ptr(&suspend_args);
-
-	cpu_reg(host_ctxt, 0) = boot_args->r0;
-	write_sysreg_el2(boot_args->pc, SYS_ELR);
-
-	if (is_cpu_on)
-		release_boot_args(boot_args);
+	cpu_reg(host_ctxt, 0) = r0;
+	write_sysreg_el2(pc, SYS_ELR);
 
 	write_sysreg_el1(INIT_SCTLR_EL1_MMU_OFF, SYS_SCTLR);
 	write_sysreg(INIT_PSTATE_EL1, SPSR_EL2);
 
+	/* We can't trust the host to reset the LRs */
+	if (hyp_gicv3_nr_lr)
+		__vgic_v3_init_lrs();
+
 	pkvm_psci_notify(PKVM_PSCI_CPU_ENTRY, host_ctxt);
-	__hyp_exit();
+	__pkvm_mask_serror();
+	trace_hyp_exit(host_ctxt, HYP_REASON_ERET);
 	hyp_ftrace_ret_flush();
 	__host_enter(host_ctxt);
+}
+
+asmlinkage void __noreturn __kvm_host_psci_cpu_on_entry(void)
+{
+	struct psci_boot_args *boot_args = this_cpu_ptr(&cpu_on_args);
+	unsigned long pc, r0;
+
+	pc = READ_ONCE(boot_args->pc);
+	r0 = READ_ONCE(boot_args->r0);
+
+	release_boot_args(boot_args);
+
+	__kvm_host_psci_cpu_entry(pc, r0);
+}
+
+asmlinkage void __noreturn __kvm_host_psci_cpu_resume_entry(void)
+{
+	struct psci_boot_args *boot_args = this_cpu_ptr(&suspend_args);
+
+	__kvm_host_psci_cpu_entry(boot_args->pc, boot_args->r0);
 }
 
 static DEFINE_HYP_SPINLOCK(mem_protect_lock);

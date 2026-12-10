@@ -48,10 +48,6 @@
 #include "hub.h"
 #include "trace.h"
 
-#include <linux/android_kabi.h>
-ANDROID_KABI_DECLONLY(static_call_mod);
-ANDROID_KABI_DECLONLY(trace_eval_map);
-
 const char *usbcore_name = "usbcore";
 
 static bool nousb;	/* Disable USB when built into kernel image */
@@ -652,7 +648,7 @@ struct usb_device *usb_alloc_dev(struct usb_device *parent,
 	struct usb_hcd *usb_hcd = bus_to_hcd(bus);
 	unsigned raw_port = port1;
 
-	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
+	dev = kzalloc_obj(*dev);
 	if (!dev)
 		return NULL;
 

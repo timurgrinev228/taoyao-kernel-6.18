@@ -200,6 +200,11 @@ int dwc3_gadget_ep0_queue(struct usb_ep *ep, struct usb_request *request,
 	int				ret;
 
 	spin_lock_irqsave(&dwc->lock, flags);
+	if (dwc->err_state != DWC3_ERR_NONE) {
+		ret = -ESHUTDOWN;
+		goto out;
+	}
+
 	if (!dep->endpoint.desc || !dwc->pullups_connected || !dwc->connected) {
 		dev_err(dwc->dev, "%s: can't queue to disabled endpoint\n",
 				dep->name);
@@ -271,6 +276,10 @@ int dwc3_gadget_ep0_set_halt(struct usb_ep *ep, int value)
 	int				ret;
 
 	spin_lock_irqsave(&dwc->lock, flags);
+	if (dwc->err_state != DWC3_ERR_NONE) {
+		spin_unlock_irqrestore(&dwc->lock, flags);
+		return -ESHUTDOWN;
+	}
 	ret = __dwc3_gadget_ep0_set_halt(ep, value);
 	spin_unlock_irqrestore(&dwc->lock, flags);
 
@@ -304,7 +313,7 @@ void dwc3_ep0_out_start(struct dwc3 *dwc)
 
 		dwc3_ep->flags &= ~DWC3_EP_DELAY_STOP;
 		if (dwc->connected)
-			dwc3_stop_active_transfer(dwc3_ep, true, true);
+			dwc3_stop_active_transfer(dwc3_ep, false, true);
 		else
 			dwc3_remove_requests(dwc, dwc3_ep, -ESHUTDOWN);
 	}
@@ -829,14 +838,11 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 	struct usb_ctrlrequest *ctrl = (void *) dwc->ep0_trb;
 	int ret = -EINVAL;
 	u32 len;
-#ifdef CONFIG_USB_DWC3_MI_GS_CMD_CHECK
-	u8 b_request;
-#endif
 
 	if (!dwc->gadget_driver || !dwc->softconnect || !dwc->connected)
 		goto out;
 
-	trace_dwc3_ctrl_req(ctrl);
+	trace_dwc3_ctrl_req(dwc, ctrl);
 
 	len = le16_to_cpu(ctrl->wLength);
 	if (!len) {
@@ -849,27 +855,10 @@ static void dwc3_ep0_inspect_setup(struct dwc3 *dwc,
 		dwc->ep0_next_event = DWC3_EP0_NRDY_DATA;
 	}
 
-#ifdef CONFIG_USB_DWC3_MI_GS_CMD_CHECK
-	/*
-	 * Read before the request is handed on: the SETUP packet sits in
-	 * ep0_trb[0], which a data stage queued from ->setup() overwrites.
-	 */
-	b_request = ctrl->bRequest;
-#endif
-
 	if ((ctrl->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD)
 		ret = dwc3_ep0_std_request(dwc, ctrl);
 	else
 		ret = dwc3_ep0_delegate_req(dwc, ctrl);
-
-#ifdef CONFIG_USB_DWC3_MI_GS_CMD_CHECK
-	/* Xiaomi: the status stage of this request must end in time, see dwc3_gs_cmd_work() */
-	if (b_request == DWC3_GS_CMD_REQUEST && !dwc->gs_cmd_off) {
-		WRITE_ONCE(dwc->gs_cmd_pending, true);
-		mod_delayed_work(system_wq, &dwc->gs_cmd_work,
-				 msecs_to_jiffies(DWC3_GS_CMD_TIMEOUT_MS));
-	}
-#endif
 
 	if (ret == USB_GADGET_DELAYED_STATUS)
 		dwc->delayed_status = true;
@@ -973,9 +962,6 @@ static void dwc3_ep0_complete_status(struct dwc3 *dwc,
 		dwc->setup_packet_pending = true;
 
 	dwc->ep0state = EP0_SETUP_PHASE;
-#ifdef CONFIG_USB_DWC3_MI_GS_CMD_CHECK
-	WRITE_ONCE(dwc->gs_cmd_pending, false);
-#endif
 	dwc3_ep0_out_start(dwc);
 }
 

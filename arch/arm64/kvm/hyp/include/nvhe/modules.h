@@ -14,8 +14,6 @@ int __pkvm_register_unmask_serror(bool (*unmask)(void), void (*mask)(void));
 enum pkvm_psci_notification;
 int __pkvm_register_psci_notifier(void (*cb)(enum pkvm_psci_notification, struct user_pt_regs *));
 
-void __pkvm_unmask_serror(void);
-
 #ifdef CONFIG_MODULES
 int __pkvm_init_module(void *host_mod);
 int __pkvm_register_hcall(unsigned long hfn_hyp_va);
@@ -28,8 +26,6 @@ module_handle_guest_smc(struct arm_smccc_1_2_regs *regs, struct arm_smccc_1_2_re
 			pkvm_handle_t handle);
 const uuid_t *module_get_guest_trng_uuid(void);
 u64 module_get_guest_trng_rng(u64 *entropy, int nbits);
-
-int module_guest_accept_module_owned_share(u64 phys, u64 ipa, u64 size, struct pkvm_hyp_vm *vm);
 #else
 static inline int __pkvm_init_module(void *module_init) { return -EOPNOTSUPP; }
 static inline int
@@ -46,11 +42,6 @@ enum pkvm_smc_handler_ret
 module_handle_guest_smc(struct arm_smccc_1_2_regs *regs, struct arm_smccc_1_2_regs *res,
 			pkvm_handle_t handle)
 {
-	return false;
-}
-
-static inline int module_guest_accept_module_owned_share(u64 phys, u64 ipa, u64 size, struct pkvm_hyp_vm *vm)
-{
-	return -EPERM;
+	return GUEST_SMC_NOT_HANDLED;
 }
 #endif

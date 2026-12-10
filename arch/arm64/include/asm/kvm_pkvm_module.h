@@ -3,11 +3,18 @@
 #ifndef __ARM64_KVM_PKVM_MODULE_H__
 #define __ARM64_KVM_PKVM_MODULE_H__
 
+#include <asm/kvm_hcall.h>
 #include <asm/kvm_pgtable.h>
 #include <linux/android_kabi.h>
 #include <linux/export.h>
+#include <linux/module.h>
 
 typedef void (*dyn_hcall_t)(struct user_pt_regs *);
+
+struct pkvm_sglist_page {
+	u64	pfn : 40;
+	u8	order;
+} __packed;
 
 #if defined(CONFIG_MODULES) && defined(CONFIG_KVM)
 enum pkvm_psci_notification {
@@ -20,7 +27,6 @@ struct kvm_power_domain;
 struct kvm_power_domain_ops;
 struct kvm_hyp_iommu_domain;
 struct iommu_iotlb_gather;
-struct pkvm_device;
 
 /**
  * struct pkvm_module_trng_ops - pKVM TRNG implementation modules callbacks
@@ -38,43 +44,10 @@ struct pkvm_module_trng_ops {
 	ANDROID_KABI_RESERVE(2);
 };
 
-struct pkvm_sglist_page {
-	u64	pfn : 40;
-	u8	order;
-} __packed;
-
 enum pkvm_smc_handler_ret {
 	GUEST_SMC_HANDLED,
 	GUEST_SMC_NOT_HANDLED,
 	GUEST_SMC_NEED_TOPUP,
-};
-
-/**
- * struct pkvm_device_ops - pKVM assigned device callbacks
- * @reset:      Called before/after devices are assigned.
- *              Reset is expected to clear any state/secrets on the device and put
- *              it in quiescent state, where it can't trigger any DMA. If reset
- *              fails at device assignment to guest, the device won't be assigned.
- *              Or if it fails on the guest teardown path, that would panic to avoid
- *              leaking any information. Direction of assignment can be deduced from
- *              pkvm_device::ctxt where NULL means host to guest and vice versa.
- * @power_lock: It is expected from this callback to protect or unprotect
- *              (according to the @lock value) the device against power cycle. This
- *              is optional on device (un)assignement: @reset can be used for this
- *              purpose. However it is mandatory to allow guest to dynamically signal
- *              power on/off.
- */
-struct pkvm_device_ops {
-	int (*reset)(void *cookie, bool host_to_guest);
-	int (*power_lock)(void *cookie, bool lock);
-	ANDROID_KABI_RESERVE(1);
-	ANDROID_KABI_RESERVE(2);
-	ANDROID_KABI_RESERVE(3);
-	ANDROID_KABI_RESERVE(4);
-	ANDROID_KABI_RESERVE(5);
-	ANDROID_KABI_RESERVE(6);
-	ANDROID_KABI_RESERVE(7);
-	ANDROID_KABI_RESERVE(8);
 };
 
 /**
@@ -160,8 +133,11 @@ struct pkvm_device_ops {
  *				EL3.
  * @register_guest_smc_handler: @cb is called when guest identified by the
  *				pkvm_handle issues an SMC that pKVM couldn't
- *				handle. If @cb returns false, then unsupported
- *				operation error is returned back to the guest.
+ *				handle. If @cb returns GUEST_SMC_NOT_HANDLED,
+ *				then unsupported operation error is returned
+ *				back to the guest. GUEST_SMC_NEED_TOPUP exits
+ *				to the host for a vCPU memcache top-up and
+ *				re-executes the SMC.
  * @register_default_trap_handler:
  *				@cb is called whenever EL2 traps EL1 and pKVM
  *				has not handled it. If @cb returns false, the
@@ -178,25 +154,25 @@ struct pkvm_device_ops {
  *				To notify the module of a pending hypervisor
  *				panic. On return from @cb, the panic will occur.
  * @register_unmask_serror:	When @unmask returns true, the hypervisor will
- * 				unmask SErrors at EL2. Although the hypervisor
+ *				unmask SErrors at EL2. Although the hypervisor
  *				cannot recover from an SError (and will panic if
  *				one occurs), they can be useful for debugging in
  *				some situations. @mask is the @unmask twin and
  *				is called before remasking SErrors.
  * @host_donate_hyp:		The page @pfn is unmapped from the host and
  *				full control is given to the hypervisor.
- * @host_donate_sglist_hyp:	Similar to host_donate_hyp but take an array of PFNs
- *				(kvm_sglist_page) as an argument. This intends to
- *				batch IOMMU updates.
+ * @host_donate_sglist_hyp:	Similar to host_donate_hyp but takes an array of
+ *				PFNs (pkvm_sglist_page) as an argument. This
+ *				intends to batch IOMMU updates.
  * @hyp_donate_host:		The page @pfn whom control has previously been
  *				given to the hypervisor (@host_donate_hyp) is
  *				given back to the host.
- * @host_share_hyp:		The page @pfn will be shared between the host
- *				and the hypervisor. Must be followed by
- *				@pin_shared_mem.
- * @host_unshare_hyp:		The page @pfn will be unshared and unmapped from
- *				the hypervisor. Must be called after
- *				@unpin_shared_mem.
+ * @host_share_hyp:		The @nr_pages pages from @pfn will be shared
+ *				between the host and the hypervisor. Must be
+ *				followed by @pin_shared_mem.
+ * @host_unshare_hyp:		The @nr_pages pages from @pfn will be unshared
+ *				and unmapped from the hypervisor. Must be called
+ *				after @unpin_shared_mem.
  * @pin_shared_mem:		After @host_share_hyp, the newly shared page is
  *				still owned by the host. @pin_shared_mem will
  *				prevent the host from reclaiming that page until
@@ -206,38 +182,39 @@ struct pkvm_device_ops {
  * @memcpy:			Same as kernel memcpy, but use hypervisor VAs.
  * @memset:			Same as kernel memset, but use a hypervisor VA.
  * @hyp_smp_processor_id:	Current CPU id
- * @iommu_donate_pages:		Allocate pages from the IOMMU pool.
- * @iommu_reclaim_pages:	Reclaim pages to the IOMMU pool.
- * @iommu_donate_pages_atomic:		Allocate pages from the IOMMU pool from atomic pool.
- * @iommu_reclaim_pages_atomic:	Reclaim pages to the IOMMU pool from atomic pool.
- * @get_time:			Get time in us, typically used to track intervals.
- * @host_donate_hyp_prot:	Donate pages to hyp with prot.
- * @list_add_valid_or_report:	Needed if the code uses linked lists
- * @list_del_entry_valid_or_report:
-				Needed if the code uses linked lists.
- * @hyp_alloc:			Allocate memory in hyp VA space.
- * @hyp_free:			Free memory allocated  from hyp_alloc().
- * @iommu_iotlb_gather_add_page:
- *				Add an IOVA range to an iommu_iotlb_gather.
- * @pkvm_use_dma:		Increment the refcount for pages used for DMA,
- *				this is typically called from the module after a
- * 				can track the page state.
- * @pkvm_unuse_dma:		Decrement the refcount for pages used for DMA,
- *				this is typically called from the module after a
- *				successful unmap() operation, so the hypervisor
- *				can track the page state.
- * @init_hvc_pd:		Register a power domain ops.
- * @device_register_ops		Register a pkvm_device_ops for a device, identified by the
- *				base address of the MMIO as defined in the device tree.
- * @iommu_register_pviommu_drv:	Register an IOMMU driver to handle guest VMs pvIOMMU
  * @register_guest_trng_ops:    Register a ARM SMCCC TRNG alternative implementation
  *				for pVMs. The @ops.trng_uuid is used to advertise the
  *				identity of TRNG implementation. @ops.trng_rnd64 is used
  *				to generate entropy bits to guest.
  * @arm_smccc_1_2_smc:		Make an SMCCC v1.2 call to EL3, including processing
  *				hypervisor exit and entry actions.
- * @request_hyp_alloc:		Request an alloc request based on current IOMMU context.
- * @host_stage2_set_owned:	Set the host page ownership state for a range of pages.
+ * @iommu_alloc_pages_atomic:	Allocate 2^@order zeroed pages from the atomic
+ *				IOMMU pool, which is carved out at boot.
+ * @iommu_free_pages_atomic:	Free pages from @iommu_alloc_pages_atomic.
+ * @iommu_alloc_pages:		Allocate 2^@order zeroed pages from the IOMMU
+ *				pool topped up by the host.
+ * @iommu_free_pages:		Free pages from @iommu_alloc_pages.
+ * @host_donate_hyp_prot:	Same as @host_donate_hyp for @nr_pages, with the
+ *				hypervisor stage-1 attributes @prot, e.g.
+ *				non-cacheable for non-coherent devices.
+ * @host_donate_hyp_mmio:	Donate an MMIO range to the hypervisor. It is
+ *				unmapped from the host stage-2 and mapped in the
+ *				hypervisor private range at @haddr.
+ * @hyp_donate_host_mmio:	Undo @host_donate_hyp_mmio, @haddr is the address
+ *				it returned.
+ * @request_hyp_alloc:		After a failed hyp_alloc() in an IOMMU hypercall,
+ *				record a request for the host to top up the
+ *				hypervisor allocator and retry the call.
+ * @hyp_alloc:			Allocate memory in hyp VA space.
+ * @hyp_free:			Free memory allocated from hyp_alloc().
+ * @iommu_iotlb_gather_add_page:
+ *				Add an IOVA range to an iommu_iotlb_gather.
+ * @host_use_dma:		Check that host memory may be mapped for DMA and
+ *				take a reference on it, which blocks donation and
+ *				sharing until @host_unuse_dma drops it.
+ * @host_unuse_dma:		Drop the @host_use_dma reference, after the pages
+ *				are unmapped and the IOMMU TLBs invalidated.
+ * @init_hvc_pd:		Register the ops of a host HVC power domain.
  */
 struct pkvm_module_ops {
 	int (*create_private_mapping)(phys_addr_t phys, size_t size,
@@ -263,8 +240,8 @@ struct pkvm_module_ops {
 	int (*host_stage2_get_leaf)(phys_addr_t phys, kvm_pte_t *ptep, s8 *level);
 	int (*register_host_smc_handler)(bool (*cb)(struct user_pt_regs *));
 	int (*register_guest_smc_handler)(enum pkvm_smc_handler_ret (*cb)(struct arm_smccc_1_2_regs *regs,
-						     struct arm_smccc_1_2_regs *res,
-						     pkvm_handle_t handle));
+									  struct arm_smccc_1_2_regs *res,
+									  pkvm_handle_t handle));
 	int (*register_default_trap_handler)(bool (*cb)(struct user_pt_regs *));
 	int (*register_illegal_abt_notifier)(void (*cb)(struct user_pt_regs *));
 	int (*register_psci_notifier)(void (*cb)(enum pkvm_psci_notification, struct user_pt_regs *));
@@ -273,51 +250,42 @@ struct pkvm_module_ops {
 	int (*host_donate_hyp)(u64 pfn, u64 nr_pages);
 	int (*host_donate_sglist_hyp)(struct pkvm_sglist_page *sglist, size_t nr_pages);
 	int (*hyp_donate_host)(u64 pfn, u64 nr_pages);
-	int (*host_share_hyp)(u64 pfn);
-	int (*host_unshare_hyp)(u64 pfn);
+	int (*host_share_hyp)(u64 pfn, u64 nr_pages);
+	int (*host_unshare_hyp)(u64 pfn, u64 nr_pages);
 	int (*pin_shared_mem)(void *from, void *to);
 	void (*unpin_shared_mem)(void *from, void *to);
 	void* (*memcpy)(void *to, const void *from, size_t count);
 	void* (*memset)(void *dst, int c, size_t count);
-	void* (*tracing_reserve_entry)(unsigned long length);
-	void (*tracing_commit_entry)(void);
-	void (*tracing_mod_hyp_printk)(u16 fmt_id, u64 a, u64 b, u64 c, u64 d);
 	int (*map_module_pages)(u64 pfn, void *va, u64 nr_pages,
 				    enum kvm_pgtable_prot prot, bool is_protected);
 	int (*unmap_module_pages)(u64 pfn, void *va, u64 nr_pages);
 	int (*hyp_smp_processor_id)(void);
-	void *(*iommu_donate_pages)(u8 order, int flags);
-	void (*iommu_reclaim_pages)(void *p, u8 order);
-	void *(*iommu_donate_pages_atomic)(u8 order);
-	void (*iommu_reclaim_pages_atomic)(void *p);
-	u64 (*get_time)(void);
-	int (*host_donate_hyp_prot)(u64 pfn, u64 nr_pages,
-				    bool accept_mmio,
+	int (*register_guest_trng_ops)(const struct pkvm_module_trng_ops *ops);
+	void (*arm_smccc_1_2_smc)(struct arm_smccc_1_2_regs *args,
+				  struct arm_smccc_1_2_regs *regs);
+	void* (*tracing_reserve_entry)(unsigned long length);
+	void (*tracing_commit_entry)(void);
+	void (*tracing_mod_hyp_printk)(u16 fmt_id, int nr_args, u64 *args);
+	void *(*iommu_alloc_pages_atomic)(u8 order);
+	void (*iommu_free_pages_atomic)(void *ptr);
+	void *(*iommu_alloc_pages)(u8 order);
+	void (*iommu_free_pages)(void *ptr);
+	int (*host_donate_hyp_prot)(u64 pfn, u64 nr_pages, bool accept_mmio,
 				    enum kvm_pgtable_prot prot);
-#ifdef CONFIG_LIST_HARDENED
-	/* These 2 functions change calling convention based on CONFIG_DEBUG_LIST. */
-	typeof(__list_add_valid_or_report) *list_add_valid_or_report;
-	typeof(__list_del_entry_valid_or_report) *list_del_entry_valid_or_report;
-#endif
+	int (*host_donate_hyp_mmio)(u64 pfn, u64 nr_pages, unsigned long *haddr);
+	int (*hyp_donate_host_mmio)(u64 pfn, u64 nr_pages, unsigned long haddr);
+	int (*request_hyp_alloc)(void);
 	void *(*hyp_alloc)(size_t size);
 	void (*hyp_free)(void *addr);
 	void (*iommu_iotlb_gather_add_page)(struct kvm_hyp_iommu_domain *domain,
 					    struct iommu_iotlb_gather *gather,
 					    unsigned long iova,
 					    size_t size);
-	int (*pkvm_use_dma)(phys_addr_t phys_addr, size_t size);
-	int (*pkvm_unuse_dma)(phys_addr_t phys_addr, size_t size);
-	int (*init_hvc_pd)(struct kvm_power_domain *pd, const struct kvm_power_domain_ops *ops);
-	int (*device_register_ops)(u64 phys, struct pkvm_device_ops *ops, void *cookie);
-	int (*iommu_register_pviommu_drv)(pkvm_handle_t drv_id);
-	int (*register_guest_trng_ops)(const struct pkvm_module_trng_ops *ops);
-	int (*guest_accept_module_prot_page)(u64 ipa, u64 nr_pages);
-	int (*register_guest_accept_module_owned_handler)(int (*cb)(u64 phys, u64 ipa, u64 size,
-								   pkvm_handle_t handle));
-	void (*arm_smccc_1_2_smc)(struct arm_smccc_1_2_regs *args,
-				  struct arm_smccc_1_2_regs *regs);
-	int (*request_hyp_alloc)(void);
-	ANDROID_KABI_USE(1, int (*host_stage2_set_owned)(u64 pfn, u64 nr_pages, bool owned));
+	int (*host_use_dma)(phys_addr_t phys, size_t size);
+	int (*host_unuse_dma)(phys_addr_t phys, size_t size);
+	int (*init_hvc_pd)(struct kvm_power_domain *pd,
+			   const struct kvm_power_domain_ops *ops);
+	ANDROID_KABI_RESERVE(1);
 	ANDROID_KABI_RESERVE(2);
 	ANDROID_KABI_RESERVE(3);
 	ANDROID_KABI_RESERVE(4);
@@ -356,6 +324,7 @@ int __pkvm_load_el2_module(struct module *this);
 int __pkvm_register_el2_call(unsigned long hfn_hyp_va);
 
 unsigned long pkvm_el2_mod_kern_va(unsigned long addr);
+bool pkvm_el2_mod_in_mod_direct(struct pkvm_el2_module *mod);
 
 static inline unsigned long __pkvm_el2_mod_va(struct pkvm_el2_module *mod, void *kern_va)
 {
@@ -381,6 +350,11 @@ static inline int __pkvm_register_el2_call(unsigned long hfn_hyp_va)
 static inline unsigned long pkvm_el2_mod_kern_va(unsigned long addr)
 {
 	return 0;
+}
+
+static inline bool pkvm_el2_mod_in_mod_direct(void *mod)
+{
+	return false;
 }
 
 static inline unsigned long __pkvm_el2_mod_va(void *mod, void *kern_va)

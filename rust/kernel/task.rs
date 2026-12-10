@@ -6,16 +6,15 @@
 
 use crate::{
     bindings,
-    ffi::{c_int, c_long, c_uint},
     mm::MmWithUser,
     pid_namespace::PidNamespace,
+    prelude::*,
     sync::aref::ARef,
     types::{NotThreadSafe, Opaque},
 };
 use core::{
-    cmp::{Eq, PartialEq},
     ops::Deref,
-    ptr,
+    ptr, //
 };
 
 /// A sentinel value used for infinite timeouts.
@@ -218,18 +217,11 @@ impl Task {
         unsafe { *ptr::addr_of!((*self.as_ptr()).tgid) }
     }
 
-    /// Returns the UID of the given task.
+    /// Returns the objective real UID of the given task.
     #[inline]
     pub fn uid(&self) -> Kuid {
         // SAFETY: It's always safe to call `task_uid` on a valid task.
         Kuid::from_raw(unsafe { bindings::task_uid(self.as_ptr()) })
-    }
-
-    /// Returns the effective UID of the given task.
-    #[inline]
-    pub fn euid(&self) -> Kuid {
-        // SAFETY: It's always safe to call `task_euid` on a valid task.
-        Kuid::from_raw(unsafe { bindings::task_euid(self.as_ptr()) })
     }
 
     /// Determines whether the given task has pending signals.
@@ -287,7 +279,7 @@ impl Task {
     /// Returns the current scheduling policy.
     #[inline]
     pub fn policy(&self) -> u32 {
-        // SAFETY: The file is valid because the shared reference guarantees a nonzero refcount.
+        // SAFETY: The task is valid because the shared reference guarantees a nonzero refcount.
         //
         // This uses a volatile read because C code may be modifying this field in parallel using
         // non-atomic unsynchronized writes. This corresponds to how the C macro READ_ONCE is
@@ -298,7 +290,7 @@ impl Task {
     /// Returns the current normal priority.
     #[inline]
     pub fn normal_prio(&self) -> i32 {
-        // SAFETY: The file is valid because the shared reference guarantees a nonzero refcount.
+        // SAFETY: The task is valid because the shared reference guarantees a nonzero refcount.
         //
         // This uses a volatile read because C code may be modifying this field in parallel using
         // non-atomic unsynchronized writes. This corresponds to how the C macro READ_ONCE is
@@ -322,7 +314,7 @@ impl Task {
         let prio = unsafe { bindings::task_rlimit(self.0.get(), bindings::RLIMIT_NICE) };
 
         // Clamp out-of-range values (e.g. RLIM_INFINITY)
-        let rlimit = usize::min(prio, 40) as i32;
+        let rlimit = prio.min(40) as i32;
 
         // Convert rlimit style value [1,40] to nice value [-20, 19].
         bindings::MAX_NICE as i32 - rlimit + 1
@@ -343,24 +335,16 @@ impl Task {
         if reset_on_fork {
             policy |= bindings::SCHED_RESET_ON_FORK as i32;
         }
+        // SAFETY: By the type invariant, `self.0.get()` is a valid task_struct pointer, and
+        // `params` is a valid stack-allocated sched_param.
         unsafe { bindings::sched_setscheduler_nocheck(self.0.get(), policy, &params) };
     }
 
     /// Set the nice value of this task.
     #[inline]
     pub fn set_user_nice(&self, nice: i32) {
-        unsafe { bindings::set_user_nice(self.0.get(), nice as _) };
-    }
-
-    /// Returns whether the task structure's mm field points to an mm struct.
-    #[inline]
-    pub fn has_mm(&self) -> bool {
-        // SAFETY: The caller holds a shared reference to the task struct, so this read is valid.
-        // This uses a volatile read because C code may be modifying this field in parallel using
-        // non-atomic unsynchronized writes. This corresponds to how the C macro READ_ONCE is
-        // implemented.
-        let mm = unsafe { core::ptr::addr_of!((*self.as_ptr()).mm).read_volatile() };
-        !mm.is_null()
+        // SAFETY: By the type invariant, `self.0.get()` is a valid task_struct pointer.
+        unsafe { bindings::set_user_nice(self.0.get(), nice as kernel::ffi::c_long) };
     }
 }
 
@@ -465,7 +449,7 @@ impl PartialEq for Task {
 impl Eq for Task {}
 
 impl Kuid {
-    /// Get the current euid.
+    /// Get the current subjective effective UID.
     #[inline]
     pub fn current_euid() -> Kuid {
         // SAFETY: Just an FFI call.
@@ -521,7 +505,7 @@ pub fn might_sleep() {
         let file = kernel::file_from_location(loc);
 
         // SAFETY: `file.as_ptr()` is valid for reading and guaranteed to be nul-terminated.
-        unsafe { crate::bindings::__might_sleep(file.as_ptr().cast(), loc.line() as i32) }
+        unsafe { crate::bindings::__might_sleep(file.as_char_ptr(), loc.line() as i32) }
     }
 
     // SAFETY: Always safe to call.

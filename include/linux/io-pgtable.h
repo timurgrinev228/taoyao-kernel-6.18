@@ -2,7 +2,6 @@
 #ifndef __IO_PGTABLE_H
 #define __IO_PGTABLE_H
 
-#include <linux/android_kabi.h>
 #include <linux/bitops.h>
 #include <linux/iommu.h>
 
@@ -16,8 +15,6 @@ enum io_pgtable_fmt {
 	ARM_64_LPAE_S2,
 	ARM_V7S,
 	ARM_MALI_LPAE,
-	AMD_IOMMU_V1,
-	AMD_IOMMU_V2,
 	APPLE_DART,
 	APPLE_DART2,
 	IO_PGTABLE_NUM_FMTS,
@@ -56,7 +53,7 @@ struct iommu_flush_ops {
  *                 tables.
  * @ias:           Input address (iova) size, in bits.
  * @oas:           Output address (paddr) size, in bits.
- * @coherent_walk  A flag to indicate whether or not page table walks made
+ * @coherent_walk: A flag to indicate whether or not page table walks made
  *                 by the IOMMU are coherent with the CPU caches.
  * @tlb:           TLB management callbacks for this set of tables.
  * @iommu_dev:     The device representing the DMA configuration for the
@@ -96,7 +93,9 @@ struct io_pgtable_cfg {
 	 *	kernel bug, which would justify the WARN_ON().  But for GPU
 	 *	drivers, this could be under control of userspace.  Which
 	 *	deserves an error return, but not to spam dmesg.
-	 * IO_PGTABLE_QUIRK_IDMAP: Page table only supports identity map
+	 *
+	 * IO_PGTABLE_QUIRK_IDMAP: (ARM LPAE S2 format) Page table only supports
+	 *	identity map, mapping requests with IOVA != PA are rejected.
 	 */
 	#define IO_PGTABLE_QUIRK_ARM_NS			BIT(0)
 	#define IO_PGTABLE_QUIRK_NO_PERMS		BIT(1)
@@ -141,16 +140,22 @@ struct io_pgtable_cfg {
 	void (*free)(void *cookie, void *pages, size_t size);
 
 	/**
-	 * @put_page: Callback when physical address is unmapped.
+	 * @put_pages: Callback when a physical range is unmapped.
 	 *
 	 * Optional hook for physical pages mapped by the IOMMU.
-	 * This is useful if the page table owners wants to track
+	 * This is useful if the page table owner wants to track
 	 * physical pages without having to rely on slow methods
-	 * as calling iova_to_phys before each unmapped page.
+	 * such as calling iova_to_phys before each unmapped page.
+	 * Called once the PTE is cleared and the TLB invalidation of
+	 * the range is issued or queued in @gather (NULL when the
+	 * caller invalidates the TLB itself), so the pages may be
+	 * released after a sync of @gather.
 	 */
 	void (*put_pages)(void *cookie, u64 phys, size_t size,
 			  struct iommu_iotlb_gather *gather);
+
 	/* Low-level data specific to the table format */
+	/* private: */
 	union {
 		struct {
 			u64	ttbr;
@@ -218,6 +223,9 @@ struct arm_lpae_io_pgtable_walk_data {
  * @unmap_pages:  Unmap a range of virtually contiguous pages of the same size.
  * @iova_to_phys: Translate iova to physical address.
  * @pgtable_walk: (optional) Perform a page table walk for a given iova.
+ * @read_and_clear_dirty: Record dirty info per IOVA. If an IOVA is dirty,
+ *			  clear its dirty state from the PTE unless the
+ *			  IOMMU_DIRTY_NO_CLEAR flag is passed in.
  *
  * These functions map directly onto the iommu_ops member functions with
  * the same names.
@@ -236,10 +244,6 @@ struct io_pgtable_ops {
 				    unsigned long iova, size_t size,
 				    unsigned long flags,
 				    struct iommu_dirty_bitmap *dirty);
-	ANDROID_KABI_RESERVE(1);
-	ANDROID_KABI_RESERVE(2);
-	ANDROID_KABI_RESERVE(3);
-	ANDROID_KABI_RESERVE(4);
 };
 
 /**
@@ -250,7 +254,9 @@ struct io_pgtable_ops {
  *          the configuration actually provided by the allocator (e.g. the
  *          pgsize_bitmap may be restricted).
  * @cookie: An opaque token provided by the IOMMU driver and passed back to
- *          the callback routines in cfg->tlb.
+ *          the callback routines.
+ *
+ * Returns: Pointer to the &struct io_pgtable_ops for this set of page tables.
  */
 struct io_pgtable_ops *alloc_io_pgtable_ops(enum io_pgtable_fmt fmt,
 					    struct io_pgtable_cfg *cfg,

@@ -371,9 +371,8 @@ static int allocate_idle_time(struct cpufreq_cooling_device *cpufreq_cdev)
 {
 	unsigned int num_cpus = cpumask_weight(cpufreq_cdev->policy->related_cpus);
 
-	cpufreq_cdev->idle_time = kcalloc(num_cpus,
-					  sizeof(*cpufreq_cdev->idle_time),
-					  GFP_KERNEL);
+	cpufreq_cdev->idle_time = kzalloc_objs(*cpufreq_cdev->idle_time,
+					       num_cpus);
 	if (!cpufreq_cdev->idle_time)
 		return -ENOMEM;
 
@@ -543,7 +542,7 @@ __cpufreq_cooling_register(struct device_node *np,
 		return ERR_PTR(-ENODEV);
 	}
 
-	cpufreq_cdev = kzalloc(sizeof(*cpufreq_cdev), GFP_KERNEL);
+	cpufreq_cdev = kzalloc_obj(*cpufreq_cdev);
 	if (!cpufreq_cdev)
 		return ERR_PTR(-ENOMEM);
 
@@ -589,15 +588,11 @@ __cpufreq_cooling_register(struct device_node *np,
 	}
 
 	cdev = ERR_PTR(-ENOMEM);
-#ifdef CONFIG_THERMAL_CPUFREQ_LEGACY_CDEV_NAME
-	name = kasprintf(GFP_KERNEL, "thermal-cpufreq-%u", policy->cpu);
-#else
 	name = kasprintf(GFP_KERNEL, "cpufreq-%s", dev_name(dev));
-#endif
 	if (!name)
 		goto remove_qos_req;
 
-	cdev = thermal_of_cooling_device_register(np, name, cpufreq_cdev,
+	cdev = thermal_of_cooling_device_register(np, 0, name, cpufreq_cdev,
 						  cooling_ops);
 	kfree(name);
 

@@ -604,7 +604,7 @@
 
 #include <asm/arch_gicv3.h>
 
-#ifndef __ASSEMBLY__
+#ifndef __ASSEMBLER__
 
 /*
  * We need a value to serve as a irq-type for LPIs. Choose one that will
@@ -657,11 +657,8 @@ static inline bool gic_enable_sre(void)
 	return !!(val & ICC_SRE_EL1_SRE);
 }
 
-void gic_v3_dist_init(void);
-void gic_v3_cpu_init(void);
-void gic_v3_dist_wait_for_rwp(void);
-int its_save_disable(void);
-void its_restore_enable(void);
+int its_save_disable(void *data);
+void its_restore_enable(void *data);
 
 #endif
 

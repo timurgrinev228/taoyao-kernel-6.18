@@ -22,7 +22,6 @@
 #include <asm/alternative.h>
 #include <asm/insn.h>
 #include <asm/kvm_hyptrace.h>
-#include <asm/kvm_hypevents_defs.h>
 #include <asm/scs.h>
 #include <asm/sections.h>
 #include <asm/text-patching.h>
@@ -521,8 +520,6 @@ module_init_hyp_imported_sym(const Elf_Ehdr *hdr, const Elf_Shdr *sechdrs,
 
 		for (rela = (Elf_Rela *)((void *)hdr + s->sh_offset);
 		     rela < (Elf_Rela *)((void *)hdr + s->sh_offset + s->sh_size); rela++) {
-			size_t len;
-
 			symtab = symtab ? symtab : find_symbol_table(hdr, sechdrs);
 			if (!symtab)
 				return -ENOEXEC;
@@ -545,9 +542,7 @@ module_init_hyp_imported_sym(const Elf_Ehdr *hdr, const Elf_Shdr *sechdrs,
 			if (!pkvm_sym)
 				return -ENOMEM;
 
-			len = strlen(strtab + sym->st_name) + 1;
-			pkvm_sym->name = kzalloc(len, GFP_KERNEL);
-			strscpy(pkvm_sym->name, strtab + sym->st_name, len);
+			pkvm_sym->name = kstrdup(strtab + sym->st_name, GFP_KERNEL);
 			pkvm_sym->rela_pos = (void *)orig->sh_addr + rela->r_offset;
 
 			list_add(&pkvm_sym->node, &hyp_mod->ext_symbols);
@@ -587,6 +582,33 @@ static int module_init_hyp(const Elf_Ehdr *hdr, const Elf_Shdr *sechdrs,
 	mod->arch.hyp.relocs = (void *)s->sh_addr;
 	mod->arch.hyp.nr_relocs = s->sh_size / sizeof(*mod->arch.hyp.relocs);
 
+	s = find_section(hdr, sechdrs, ".hyp.event_ids");
+	if (s && s->sh_size) {
+		mod->arch.hyp.event_ids = (struct pkvm_module_section) {
+			.start	= (void *)s->sh_addr,
+			.end	= (void *)s->sh_addr + s->sh_size,
+		};
+	}
+
+	s = find_section(hdr, sechdrs, "_hyp_events");
+	if (s && s->sh_size) {
+		if (!mod->arch.hyp.event_ids.start) {
+			WARN(1, "%s: Did you forget define_events.h in the EL2 (hyp) code?",
+			     mod->name);
+		} else {
+			hyp_mod->hyp_events = (void *)s->sh_addr;
+			hyp_mod->nr_hyp_events = s->sh_size /
+				sizeof(*hyp_mod->hyp_events);
+		}
+	}
+
+	s = find_section(hdr, sechdrs, "_hyp_string_fmts");
+	if (s && s->sh_size) {
+		hyp_mod->hyp_string_fmts = (void *)s->sh_addr;
+		hyp_mod->nr_hyp_string_fmts = s->sh_size /
+			sizeof(*hyp_mod->hyp_string_fmts);
+	}
+
 	s = find_section(hdr, sechdrs, ".hyp.bss");
 	if (s && s->sh_size) {
 		mod->arch.hyp.bss = (struct pkvm_module_section) {
@@ -610,34 +632,6 @@ static int module_init_hyp(const Elf_Ehdr *hdr, const Elf_Shdr *sechdrs,
 			.end	= (void *)s->sh_addr + s->sh_size,
 		};
 	}
-
-	s = find_section(hdr, sechdrs, ".hyp.event_ids");
-	if (s && s->sh_size) {
-		mod->arch.hyp.event_ids = (struct pkvm_module_section) {
-			.start	= (void *)s->sh_addr,
-			.end	= (void *)s->sh_addr + s->sh_size,
-		};
-	}
-
-	s = find_section(hdr, sechdrs, "_hyp_events");
-	if (s && s->sh_size) {
-		if (!mod->arch.hyp.event_ids.start) {
-			WARN(1, "%s: Did you forget define_events.h in the EL2 (hyp) code?",
-			     mod->name);
-		} else {
-			hyp_mod->hyp_events = (void *)s->sh_addr;
-			hyp_mod->nr_hyp_events = s->sh_size /
-				sizeof(*hyp_mod->hyp_events);
-		}
-	}
-
-	s = find_section(hdr, sechdrs, ".hyp.printk_fmts");
-	if (s && s->sh_size) {
-		hyp_mod->hyp_printk_fmts = (void *)s->sh_addr;
-		hyp_mod->nr_hyp_printk_fmts = s->sh_size /
-			sizeof(*hyp_mod->hyp_printk_fmts);
-	}
-
 	s = find_section(hdr, sechdrs, ".hyp.patchable_function_entries");
 	if (s && s->sh_size) {
 		hyp_mod->patchable_function_entries = (struct pkvm_module_section) {
@@ -645,7 +639,6 @@ static int module_init_hyp(const Elf_Ehdr *hdr, const Elf_Shdr *sechdrs,
 			.end	= (void *)s->sh_addr + s->sh_size,
 		};
 	}
-
 #endif
 	return 0;
 }

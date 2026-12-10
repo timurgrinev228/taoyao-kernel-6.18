@@ -11,10 +11,10 @@
 #ifndef __ARM64_KVM_HOST_H__
 #define __ARM64_KVM_HOST_H__
 
-#include <linux/android_kabi.h>
 #include <linux/arm-smccc.h>
 #include <linux/bitmap.h>
 #include <linux/types.h>
+#include <linux/interval_tree.h>
 #include <linux/jump_label.h>
 #include <linux/kvm_types.h>
 #include <linux/maple_tree.h>
@@ -28,6 +28,7 @@
 #include <asm/fpsimd.h>
 #include <asm/kvm.h>
 #include <asm/kvm_asm.h>
+#include <asm/kvm_hcall.h>
 #include <asm/vncr_mapping.h>
 
 #define __KVM_HAVE_ARCH_INTC_INITIALIZED
@@ -40,7 +41,8 @@
 
 #define KVM_MAX_VCPUS VGIC_V3_MAX_CPUS
 
-#define KVM_VCPU_MAX_FEATURES 9
+#if ARM64_S390_COMMON == 1
+#define KVM_VCPU_MAX_FEATURES 10
 #define KVM_VCPU_VALID_FEATURES	(BIT(KVM_VCPU_MAX_FEATURES) - 1)
 
 #define KVM_REQ_SLEEP \
@@ -55,6 +57,54 @@
 #define KVM_REQ_NESTED_S2_UNMAP		KVM_ARCH_REQ(8)
 #define KVM_REQ_GUEST_HYP_IRQ_PENDING	KVM_ARCH_REQ(9)
 #define KVM_REQ_MAP_L1_VNCR_EL2		KVM_ARCH_REQ(10)
+#define KVM_REQ_VGIC_PROCESS_UPDATE	KVM_ARCH_REQ(11)
+#define KVM_REQ_RELOAD_GICv5		KVM_ARCH_REQ(12)
+
+/* Bit indices for kvm_arch::flags */
+enum {
+	/*
+	 * If we encounter a data abort without valid instruction syndrome
+	 * information, report this to user space.  User space can (and
+	 * should) opt in to this feature if KVM_CAP_ARM_NISV_TO_USER is
+	 * supported.
+	 */
+	KVM_ARCH_FLAG_RETURN_NISV_IO_ABORT_TO_USER,
+	/* Memory Tagging Extension enabled for the guest */
+	KVM_ARCH_FLAG_MTE_ENABLED,
+	/* At least one vCPU has ran in the VM */
+	KVM_ARCH_FLAG_HAS_RAN_ONCE,
+	/* The vCPU feature set for the VM is configured */
+	KVM_ARCH_FLAG_VCPU_FEATURES_CONFIGURED,
+	/* PSCI SYSTEM_SUSPEND enabled for the guest */
+	KVM_ARCH_FLAG_SYSTEM_SUSPEND_ENABLED,
+	/* VM counter offset */
+	KVM_ARCH_FLAG_VM_COUNTER_OFFSET,
+	/* Timer PPIs made immutable */
+	KVM_ARCH_FLAG_TIMER_PPIS_IMMUTABLE,
+	/* Initial ID reg values loaded */
+	KVM_ARCH_FLAG_ID_REGS_INITIALIZED,
+	/* Fine-Grained UNDEF initialised */
+	KVM_ARCH_FLAG_FGU_INITIALIZED,
+	/* SVE exposed to guest */
+	KVM_ARCH_FLAG_GUEST_HAS_SVE,
+	/* MIDR_EL1, REVIDR_EL1, and AIDR_EL1 are writable from userspace */
+	KVM_ARCH_FLAG_WRITABLE_IMP_ID_REGS,
+	/* Unhandled SEAs are taken to userspace */
+	KVM_ARCH_FLAG_EXIT_SEA,
+	/* No further ID register changes possible */
+	KVM_ARCH_FLAG_ID_REGS_FINAL,
+	/* Guest has bought into the MMIO guard extension */
+	KVM_ARCH_FLAG_MMIO_GUARD,
+};
+
+struct vcpu_reset_state {
+	unsigned long	pc;
+	unsigned long	r0;
+	bool		be;
+	bool		reset;
+};
+
+#endif /* ARM64_S390_COMMON == 1 */
 
 #define KVM_DIRTY_LOG_MANUAL_CAPS   (KVM_DIRTY_LOG_MANUAL_PROTECT_ENABLE | \
 				     KVM_DIRTY_LOG_INITIALLY_SET)
@@ -85,7 +135,42 @@ u32 __attribute_const__ kvm_target_cpu(void);
 void kvm_reset_vcpu(struct kvm_vcpu *vcpu);
 void kvm_arm_vcpu_destroy(struct kvm_vcpu *vcpu);
 
-/* Head holds page head and it's order. */
+enum pkvm_hyp_req_type {
+	PKVM_HYP_NO_REQ = 0,
+	PKVM_HYP_REQ_HYP_ALLOC,
+	PKVM_HYP_REQ_HYP_ALLOC_SELFTEST,
+	PKVM_HYP_REQ_SPLIT,
+	PKVM_HYP_REQ_VCPU_MEMCACHE,
+	PKVM_HYP_REQ_MAP,
+	PKVM_HYP_REQ_IOMMU_ALLOC,
+	__PKVM_HYP_REQ_TYPE_MAX,
+};
+
+#define PKVM_HYP_REQ_SMCCC_ARG_SIZE_MAX \
+	(sizeof(struct arm_smccc_res) - offsetof(struct arm_smccc_res, a2) - 1)
+
+struct pkvm_hyp_req {
+	u8 type;
+	union {
+		struct {
+			u32	nr_pages;
+		} mem;
+		struct {
+			u64	guest_ipa;
+			u64	size;
+		} map;
+		struct {
+			u32	nr_pages;
+			u64	gfn;
+		} split;
+		struct {
+			/* Helper for SMCCC encoding/decoding */
+			u8	args[PKVM_HYP_REQ_SMCCC_ARG_SIZE_MAX];
+		} args;
+	};
+};
+
+/* Head holds the first page and its order, in the low bits. */
 struct kvm_hyp_memcache {
 	phys_addr_t head;
 	unsigned long nr_pages;
@@ -95,6 +180,18 @@ struct kvm_hyp_memcache {
 #define	HYP_MEMCACHE_ACCOUNT_KMEMCG	BIT(2)
 	unsigned long flags;
 };
+
+static inline void init_hyp_memcache(struct kvm_hyp_memcache *mc)
+{
+	memset(mc, 0, sizeof(*mc));
+	mc->mapping = ZERO_SIZE_PTR; /* Prevent allocation, solely useful for stage2 memcache */
+}
+
+static inline void init_hyp_stage2_memcache(struct kvm_hyp_memcache *mc)
+{
+	memset(mc, 0, sizeof(*mc));
+	mc->flags = HYP_MEMCACHE_ACCOUNT_STAGE2 | HYP_MEMCACHE_ACCOUNT_KMEMCG;
+}
 
 static inline void push_hyp_memcache(struct kvm_hyp_memcache *mc,
 				     phys_addr_t *p,
@@ -134,51 +231,68 @@ static inline int __topup_hyp_memcache(struct kvm_hyp_memcache *mc,
 	while (mc->nr_pages < min_pages) {
 		phys_addr_t *p = alloc_fn(arg, order);
 
-		if (IS_ERR_OR_NULL(p))
-			return p ? PTR_ERR(p) : -ENOMEM;
-
+		if (!p)
+			return -ENOMEM;
 		push_hyp_memcache(mc, p, to_pa, order);
 	}
 
 	return 0;
 }
 
-static inline unsigned long __free_hyp_memcache(struct kvm_hyp_memcache *mc,
+static inline void __free_hyp_memcache(struct kvm_hyp_memcache *mc,
 				       void (*free_fn)(void *virt, void *arg, unsigned long order),
 				       void *(*to_va)(phys_addr_t phys),
 				       void *arg)
 {
-	unsigned long order, nr_pages = 0;
+	unsigned long order;
 	void *p;
 
 	while (mc->nr_pages) {
 		p = pop_hyp_memcache(mc, to_va, &order);
 		free_fn(p, arg, order);
-		nr_pages += 1UL << order;
 	}
-
-	return nr_pages;
 }
 
-unsigned long free_hyp_memcache(struct kvm_hyp_memcache *mc);
-int topup_hyp_memcache(struct kvm_hyp_memcache *mc, unsigned long min_pages, unsigned long order);
+void free_hyp_memcache(struct kvm_hyp_memcache *mc);
+int topup_hyp_memcache(struct kvm_hyp_memcache *mc, unsigned long min_pages,
+		       unsigned long order);
 int topup_hyp_memcache_gfp(struct kvm_hyp_memcache *mc, unsigned long min_pages,
 			   unsigned long order, gfp_t gfp);
-
-static inline void init_hyp_memcache(struct kvm_hyp_memcache *mc)
-{
-	memset(mc, 0, sizeof(*mc));
-	mc->mapping = ZERO_SIZE_PTR; /* Prevent allocation, solely useful for stage2 memcache */
-}
-
-static inline void init_hyp_stage2_memcache(struct kvm_hyp_memcache *mc)
-{
-	memset(mc, 0, sizeof(*mc));
-	mc->flags = HYP_MEMCACHE_ACCOUNT_KMEMCG | HYP_MEMCACHE_ACCOUNT_STAGE2;
-}
+int pkvm_hyp_topup_gfp(enum pkvm_topup_id id, unsigned long nr_pages,
+		       unsigned long sz_alloc, gfp_t gfp);
 
 struct kvm_vmid {
 	atomic64_t id;
+};
+
+/*
+ * Record of a guest stage-2 mapping, storing canonical and nested IPA
+ * ranges. Both ranges have the same size. The lower bits of nested.start
+ * store the index of the nested mmu this mapping belongs to.
+ */
+struct kvm_guest_s2_mapping {
+	struct interval_tree_node canonical;
+	struct interval_tree_node nested;
+};
+
+struct kvm_vcpu_ops {
+	void (*vcpu_load)(struct kvm_vcpu *vcpu);
+	void (*vcpu_put)(struct kvm_vcpu *vcpu);
+};
+
+struct kvm_gfn_range;
+struct kvm_s2_fault_desc;
+
+struct kvm_vm_s2_ops {
+	bool (*vm_age_gfn)(struct kvm *kvm, struct kvm_gfn_range *range);
+	bool (*vm_test_age_gfn)(struct kvm *kvm, struct kvm_gfn_range *range);
+	int (*vm_flush_remote_tlbs)(struct kvm *kvm);
+	int (*vm_flush_remote_tlbs_range)(struct kvm *kvm, gfn_t gfn,
+					  u64 nr_pages);
+	void (*vm_stage2_unmap_range)(struct kvm_s2_mmu *mmu,
+				      phys_addr_t start, u64 size,
+				      bool may_block);
+	int (*vm_mem_abort)(const struct kvm_s2_fault_desc *s2fd);
 };
 
 struct kvm_s2_mmu {
@@ -232,7 +346,7 @@ struct kvm_s2_mmu {
 	 * host to parse the guest S2.
 	 * This either contains:
 	 * - the virtual VTTBR programmed by the guest hypervisor with
-         *   CnP cleared
+	 *   CnP cleared
 	 * - The value 1 (VMID=0, BADDR=0, CnP=1) if invalid
 	 *
 	 * We also cache the full VTCR which gets used for TLB invalidation,
@@ -241,6 +355,9 @@ struct kvm_s2_mmu {
 	 */
 	u64	tlb_vttbr;
 	u64	tlb_vtcr;
+
+	/* Guest s2 mapping records indexed in this MMU's IPA space. */
+	struct rb_root_cached guest_s2_mappings;
 
 	/*
 	 * true when this represents a nested context where virtual
@@ -253,6 +370,9 @@ struct kvm_s2_mmu {
 	 * purpose.
 	 */
 	bool	pending_unmap;
+
+	/* Index in the S2 MMU array, only valid for a shadow S2 */
+	u16	s2_mmu_idx;
 
 	/*
 	 *  0: Nobody is currently using this, check vttbr for validity
@@ -278,39 +398,18 @@ struct kvm_smccc_features {
 	unsigned long vendor_hyp_bmap_2; /* Function numbers 64-127 */
 };
 
-struct kvm_pinned_page {
-	union {
-		struct rb_node		node;
-		struct list_head	list_node;
-	};
-	struct page		*_page;
-	struct file		*file;
-	u64			pfn;
-	u64			ipa;
-	u64			__subtree_last;
-	u8			order;
-};
-
-void kvm_pinned_pages_insert(struct kvm_pinned_page *ppage, struct rb_root_cached *root);
-struct kvm_pinned_page
-*kvm_pinned_pages_iter_first(struct rb_root_cached *root, u64 start, u64 end);
-struct kvm_pinned_page
-*kvm_pinned_pages_iter_next(struct kvm_pinned_page *ppage, u64 start, u64 end);
-void kvm_pinned_pages_remove(struct kvm_pinned_page *ppage,
-			     struct rb_root_cached *root);
-
-void pkvm_release_ppage(struct kvm_pinned_page *ppage, bool dirty);
-
-typedef unsigned int pkvm_handle_t;
-
 struct kvm_protected_vm {
 	pkvm_handle_t handle;
 	struct kvm_hyp_memcache stage2_teardown_mc;
-	struct rb_root_cached pinned_pages;
-	struct kvm_hyp_memcache teardown_iommu_mc;
 	gpa_t pvmfw_load_addr;
-	bool is_protected;
 	bool is_created;
+
+	/*
+	 * True when the guest is being torn down. When in this state, the
+	 * guest's vCPUs can't be loaded anymore, but its pages can be
+	 * reclaimed by the host.
+	 */
+	bool is_dying;
 	bool smc_forwarded;
 	u32 ffa_support;
 };
@@ -345,13 +444,32 @@ enum fgt_group_id {
 	HDFGRTR2_GROUP,
 	HDFGWTR2_GROUP = HDFGRTR2_GROUP,
 	HFGITR2_GROUP,
+	ICH_HFGRTR_GROUP,
+	ICH_HFGWTR_GROUP = ICH_HFGRTR_GROUP,
+	ICH_HFGITR_GROUP,
 
 	/* Must be last */
 	__NR_FGT_GROUP_IDS__
 };
 
+enum kvm_arm_vm_flavor {
+	VM_NVHE,
+	VM_VHE,
+	/* VMs running on a hyp that doesn't trust */
+	MARKER(__VM_DISTRUSTING_HYP),
+	VM_PKVM,		/* Normal guests on pKVM */
+	MARKER(__VM_PROTECTED),
+	VM_PROTECTED_PKVM,	/* Protected VM */
+	VM_FLAVOR_MAX
+};
+
 struct kvm_arch {
 	struct kvm_s2_mmu mmu;
+	const struct kvm_vm_s2_ops *vm_s2_ops;
+
+	enum kvm_arm_vm_flavor vm_flavor;
+	/* Mandated version of PSCI */
+	u32 psci_version;
 
 	/*
 	 * Fine-Grained UNDEF, mimicking the FGT layout defined by the
@@ -366,9 +484,15 @@ struct kvm_arch {
 	 * Stage 2 paging state for VMs with nested S2 using a virtual
 	 * VMID.
 	 */
-	struct kvm_s2_mmu *nested_mmus;
+	struct kvm_s2_mmu **nested_mmus;
 	size_t nested_mmus_size;
 	int nested_mmus_next;
+
+	/*
+	 * Serializes guest s2 tracking trees access when the mmu_lock
+	 * is only held for read.
+	 */
+	spinlock_t guest_s2_tracking_lock;
 
 	/* Interrupt controller */
 	struct vgic_dist	vgic;
@@ -376,43 +500,9 @@ struct kvm_arch {
 	/* Timers */
 	struct arch_timer_vm_data timer_data;
 
-	/* Mandated version of PSCI */
-	u32 psci_version;
-
 	/* Protects VM-scoped configuration data */
 	struct mutex config_lock;
 
-	/*
-	 * If we encounter a data abort without valid instruction syndrome
-	 * information, report this to user space.  User space can (and
-	 * should) opt in to this feature if KVM_CAP_ARM_NISV_TO_USER is
-	 * supported.
-	 */
-#define KVM_ARCH_FLAG_RETURN_NISV_IO_ABORT_TO_USER	0
-	/* Memory Tagging Extension enabled for the guest */
-#define KVM_ARCH_FLAG_MTE_ENABLED			1
-	/* At least one vCPU has ran in the VM */
-#define KVM_ARCH_FLAG_HAS_RAN_ONCE			2
-	/* The vCPU feature set for the VM is configured */
-#define KVM_ARCH_FLAG_VCPU_FEATURES_CONFIGURED		3
-	/* PSCI SYSTEM_SUSPEND enabled for the guest */
-#define KVM_ARCH_FLAG_SYSTEM_SUSPEND_ENABLED		4
-	/* VM counter offset */
-#define KVM_ARCH_FLAG_VM_COUNTER_OFFSET			5
-	/* Timer PPIs made immutable */
-#define KVM_ARCH_FLAG_TIMER_PPIS_IMMUTABLE		6
-	/* Initial ID reg values loaded */
-#define KVM_ARCH_FLAG_ID_REGS_INITIALIZED		7
-	/* Fine-Grained UNDEF initialised */
-#define KVM_ARCH_FLAG_FGU_INITIALIZED			8
-	/* SVE exposed to guest */
-#define KVM_ARCH_FLAG_GUEST_HAS_SVE			9
-	/* MIDR_EL1, REVIDR_EL1, and AIDR_EL1 are writable from userspace */
-#define KVM_ARCH_FLAG_WRITABLE_IMP_ID_REGS		10
-	/* Guest has bought into the MMIO guard extension */
-#define KVM_ARCH_FLAG_MMIO_GUARD			11
-	/* No further ID register changes possible */
-#define KVM_ARCH_FLAG_ID_REGS_FINAL			12
 	unsigned long flags;
 
 	/* VM-wide vCPU feature set */
@@ -433,8 +523,8 @@ struct kvm_arch {
 	/* Maximum number of counters for the guest */
 	u8 nr_pmu_counters;
 
-	/* Iterator for idreg debugfs */
-	u8	idreg_debugfs_iter;
+	/* PMMIR_EL1.SLOTS value exposed to the guest. */
+	u8 pmmir_slots;
 
 	/* Hypercall features firmware registers' descriptor */
 	struct kvm_smccc_features smccc_feat;
@@ -460,14 +550,19 @@ struct kvm_arch {
 	/* Masks for VNCR-backed and general EL2 sysregs */
 	struct kvm_sysreg_masks	*sysreg_masks;
 
-	/* Count the number of VNCR_EL2 currently mapped */
-	atomic_t vncr_map_count;
+	/* Count the number of VNCR_EL2 TLBs */
+	atomic_t vncr_tlb_count;
 
 	/*
 	 * For an untrusted host VM, 'pkvm.handle' is used to lookup
 	 * the associated pKVM instance in the hypervisor.
 	 */
 	struct kvm_protected_vm pkvm;
+
+#ifdef CONFIG_PTDUMP_STAGE2_DEBUGFS
+	/* Nested virtualization info */
+	struct dentry *debugfs_nv_dentry;
+#endif
 };
 
 struct kvm_vcpu_fault_info {
@@ -493,9 +588,6 @@ struct kvm_vcpu_fault_info {
 	__before_##r,					\
 	r = __VNCR_START__ + ((VNCR_ ## r) / 8),	\
 	__after_##r = __MAX__(__before_##r - 1, r)
-
-#define MARKER(m)				\
-	m, __after_##m = m - 1
 
 enum vcpu_sysreg {
 	__INVALID_SYSREG__,   /* 0 is reserved as an invalid value */
@@ -555,11 +647,9 @@ enum vcpu_sysreg {
 	DBGVCR32_EL2,	/* Debug Vector Catch Register */
 
 	/* EL2 registers */
-	SCTLR_EL2,	/* System Control Register (EL2) */
 	ACTLR_EL2,	/* Auxiliary Control Register (EL2) */
 	CPTR_EL2,	/* Architectural Feature Trap Register (EL2) */
 	HACR_EL2,	/* Hypervisor Auxiliary Control Register */
-	ZCR_EL2,	/* SVE Control Register (EL2) */
 	TTBR0_EL2,	/* Translation Table Base Register 0 (EL2) */
 	TTBR1_EL2,	/* Translation Table Base Register 1 (EL2) */
 	TCR_EL2,	/* Translation Control Register (EL2) */
@@ -586,10 +676,13 @@ enum vcpu_sysreg {
 
 	/* Anything from this can be RES0/RES1 sanitised */
 	MARKER(__SANITISED_REG_START__),
+	SCTLR_EL2,	/* System Control Register (EL2) */
 	TCR2_EL2,	/* Extended Translation Control Register (EL2) */
 	SCTLR2_EL2,	/* System Control Register 2 (EL2) */
 	MDCR_EL2,	/* Monitor Debug Configuration Register (EL2) */
 	CNTHCTL_EL2,	/* Counter-timer Hypervisor Control register */
+	ZCR_EL2,	/* SVE Control Register (EL2) */
+	HCR_EL2,	/* Hypervisor Control Register */
 
 	/* Any VNCR-capable reg goes after this point */
 	MARKER(__VNCR_START__),
@@ -618,7 +711,7 @@ enum vcpu_sysreg {
 	VNCR(TFSR_EL1),	/* Tag Fault Status Register (EL1) */
 	VNCR(VPIDR_EL2),/* Virtualization Processor ID Register */
 	VNCR(VMPIDR_EL2),/* Virtualization Multiprocessor ID Register */
-	VNCR(HCR_EL2),	/* Hypervisor Configuration Register */
+	VNCR(NVHCR_EL2),/* NV Hypervisor Configuration Register */
 	VNCR(HSTR_EL2),	/* Hypervisor System Trap Register */
 	VNCR(VTTBR_EL2),/* Virtualization Translation Table Base Register */
 	VNCR(VTCR_EL2),	/* Virtualization Translation Control Register */
@@ -683,21 +776,52 @@ enum vcpu_sysreg {
 	VNCR(ICH_HCR_EL2),
 	VNCR(ICH_VMCR_EL2),
 
+	VNCR(ICH_HFGRTR_EL2),
+	VNCR(ICH_HFGWTR_EL2),
+	VNCR(ICH_HFGITR_EL2),
+
 	NR_SYS_REGS	/* Nothing after this line! */
 };
 
-struct kvm_sysreg_masks {
-	struct {
-		u64	res0;
-		u64	res1;
-	} mask[NR_SYS_REGS - __SANITISED_REG_START__];
+struct resx {
+	u64	res0;
+	u64	res1;
 };
+
+struct kvm_sysreg_masks {
+	struct resx mask[NR_SYS_REGS - __SANITISED_REG_START__];
+};
+
+static inline struct resx __kvm_get_sysreg_resx(struct kvm_arch *arch,
+						enum vcpu_sysreg sr)
+{
+	struct kvm_sysreg_masks *masks;
+
+	masks = arch->sysreg_masks;
+	if (likely(masks &&
+		   sr >= __SANITISED_REG_START__ && sr < NR_SYS_REGS))
+		return masks->mask[sr - __SANITISED_REG_START__];
+
+	return (struct resx){};
+}
+
+#define kvm_get_sysreg_resx(k, sr) __kvm_get_sysreg_resx(&(k)->arch, (sr))
+
+static inline void __kvm_set_sysreg_resx(struct kvm_arch *arch,
+					 enum vcpu_sysreg sr, struct resx resx)
+{
+	arch->sysreg_masks->mask[sr - __SANITISED_REG_START__] = resx;
+}
+
+#define kvm_set_sysreg_resx(k, sr, resx)		\
+	__kvm_set_sysreg_resx(&(k)->arch, (sr), (resx))
 
 struct fgt_masks {
 	const char	*str;
 	u64		mask;
 	u64		nmask;
 	u64		res0;
+	u64		res1;
 };
 
 extern struct fgt_masks hfgrtr_masks;
@@ -711,6 +835,9 @@ extern struct fgt_masks hfgwtr2_masks;
 extern struct fgt_masks hfgitr2_masks;
 extern struct fgt_masks hdfgrtr2_masks;
 extern struct fgt_masks hdfgwtr2_masks;
+extern struct fgt_masks ich_hfgrtr_masks;
+extern struct fgt_masks ich_hfgwtr_masks;
+extern struct fgt_masks ich_hfgitr_masks;
 
 extern struct fgt_masks kvm_nvhe_sym(hfgrtr_masks);
 extern struct fgt_masks kvm_nvhe_sym(hfgwtr_masks);
@@ -723,6 +850,9 @@ extern struct fgt_masks kvm_nvhe_sym(hfgwtr2_masks);
 extern struct fgt_masks kvm_nvhe_sym(hfgitr2_masks);
 extern struct fgt_masks kvm_nvhe_sym(hdfgrtr2_masks);
 extern struct fgt_masks kvm_nvhe_sym(hdfgwtr2_masks);
+extern struct fgt_masks kvm_nvhe_sym(ich_hfgrtr_masks);
+extern struct fgt_masks kvm_nvhe_sym(ich_hfgwtr_masks);
+extern struct fgt_masks kvm_nvhe_sym(ich_hfgitr_masks);
 
 struct kvm_cpu_context {
 	struct user_pt_regs regs;	/* sp = sp_el0 */
@@ -742,20 +872,6 @@ struct kvm_cpu_context {
 	u64 *vncr_array;
 };
 
-struct cpu_sve_state {
-	__u64 zcr_el1;
-
-	/*
-	 * Ordering is important since __sve_save_state/__sve_restore_state
-	 * relies on it.
-	 */
-	__u32 fpsr;
-	__u32 fpcr;
-
-	/* Must be SVE_VQ_BYTES (128 bit) aligned. */
-	__u8 sve_regs[];
-};
-
 /*
  * This structure is instantiated on a per-CPU basis, and contains
  * data that is:
@@ -770,24 +886,24 @@ struct cpu_sve_state {
 struct kvm_host_data {
 #define KVM_HOST_DATA_FLAG_HAS_SPE			0
 #define KVM_HOST_DATA_FLAG_HAS_TRBE			1
-#define KVM_HOST_DATA_FLAG_TRBE_ENABLED			4
-#define KVM_HOST_DATA_FLAG_EL1_TRACING_CONFIGURED	5
-#define KVM_HOST_DATA_FLAG_VCPU_IN_HYP_CONTEXT		6
-#define KVM_HOST_DATA_FLAG_L1_VNCR_MAPPED		7
-#define KVM_HOST_DATA_FLAG_HAS_BRBE			8
-#define KVM_HOST_DATA_FLAG_PKVM_LATE_CPU		9
+#define KVM_HOST_DATA_FLAG_TRBE_ENABLED			2
+#define KVM_HOST_DATA_FLAG_EL1_TRACING_CONFIGURED	3
+#define KVM_HOST_DATA_FLAG_VCPU_IN_HYP_CONTEXT		4
+#define KVM_HOST_DATA_FLAG_L1_VNCR_MAPPED		5
+#define KVM_HOST_DATA_FLAG_HAS_BRBE			6
+#define KVM_HOST_DATA_FLAG_HAS_MPAM			7
+#define KVM_HOST_DATA_FLAG_HAS_MPAM_HCR			8
+#define KVM_HOST_DATA_FLAG_SSBD_DISABLED		9
+#define KVM_HOST_DATA_FLAG_PKVM_LATE_CPU		10
 	unsigned long flags;
 
 	struct kvm_cpu_context host_ctxt;
 
 	/*
 	 * Hyp VA.
-	 * sve_state is only used in pKVM and if system_supports_sve().
+	 * sve_regs is only used in pKVM and if system_supports_sve().
 	 */
-	struct cpu_sve_state *sve_state;
-
-	/* Used by pKVM only. */
-	u64	fpmr;
+	struct arm64_sve_state *sve_regs;
 
 	/* Ownership of the FP regs */
 	enum {
@@ -823,6 +939,17 @@ struct kvm_host_data {
 	/* Number of debug breakpoints/watchpoints for this CPU (minus 1) */
 	unsigned int debug_brps;
 	unsigned int debug_wrps;
+
+	/* Last vgic_irq part of the AP list recorded in an LR */
+	struct vgic_irq *last_lr_irq;
+
+	/* PPI state tracking for GICv5-based guests */
+	struct {
+		DECLARE_BITMAP(pendr, VGIC_V5_NR_PRIVATE_IRQS);
+
+		/* The saved state of the regs when leaving the guest */
+		DECLARE_BITMAP(activer_exit, VGIC_V5_NR_PRIVATE_IRQS);
+	} vgic_v5_ppi_state;
 };
 
 struct kvm_host_psci_config {
@@ -848,148 +975,34 @@ extern s64 kvm_nvhe_sym(hyp_physvirt_offset);
 extern u64 kvm_nvhe_sym(hyp_cpu_logical_map)[NR_CPUS];
 #define hyp_cpu_logical_map CHOOSE_NVHE_SYM(hyp_cpu_logical_map)
 
-struct vcpu_reset_state {
-	unsigned long	pc;
-	unsigned long	r0;
-	bool		be;
-	bool		reset;
-};
-
 struct vncr_tlb;
 
-enum {
-	KVM_HYP_LAST_REQ,
-	KVM_HYP_REQ_TYPE_MEM,
-	KVM_HYP_REQ_TYPE_MAP,
-	KVM_HYP_REQ_TYPE_SPLIT,
-	KVM_HYP_REQ_TYPE_HYP_ALLOC,
-	KVM_HYP_REQ_TYPE_MEM_IOMMU,
-	KVM_HYP_REQ_TYPE_MEM_HOST_S2,
-	__KVM_HYP_REQ_TYPE_MAX
-};
-
-#define KVM_HYP_REQ_SMCCC_ARG_SIZE_MAX \
-	(sizeof(struct arm_smccc_res) - offsetof(struct arm_smccc_res, a2) - 1)
-
-struct kvm_hyp_req {
-	u8 type;
-	union {
-		struct {
-			u32	nr_pages;
-		} mem;
-		struct {
-#define REQ_MEM_DEST_VCPU_MEMCACHE	1
-#define REQ_MEM_DEST_HYP_IOMMU		2
-			u8	dest;
-			int	nr_pages;
-			int	sz_alloc; /* Size of the page. */
-		} memcache;
-		struct {
-			unsigned long	guest_ipa;
-			size_t		size;
-		} map;
-		struct {
-			unsigned long	guest_ipa;
-			size_t		size;
-		} split;
-		struct {
-			/* Helper for SMCCC encoding/decoding */
-			u8	args[KVM_HYP_REQ_SMCCC_ARG_SIZE_MAX];
-		} args;
-	};
-};
-
-#define KVM_HYP_REQ_MAX ((PAGE_SIZE >> 4) / sizeof(struct kvm_hyp_req))
-
-static inline size_t kvm_hyp_req_arg_size(u8 type)
-{
-	struct kvm_hyp_req *req;
-
-	switch (type) {
-	case KVM_HYP_LAST_REQ:
-		return 0;
-	case KVM_HYP_REQ_TYPE_MEM:
-		return sizeof(req->memcache);
-	case KVM_HYP_REQ_TYPE_MAP:
-		return sizeof(req->map);
-	case KVM_HYP_REQ_TYPE_SPLIT:
-		return sizeof(req->split);
-	case KVM_HYP_REQ_TYPE_HYP_ALLOC:
-	case KVM_HYP_REQ_TYPE_MEM_IOMMU:
-		return sizeof(req->mem);
-	case KVM_HYP_REQ_TYPE_MEM_HOST_S2:
-		return 0;
-	default:
-		WARN_ON(1);
-	}
-
-	return 0;
-}
-
-/* Encode the pending kvm_hyp_req type into the SMCCC args */
-static inline void hyp_req_to_smccc(struct kvm_cpu_context *host_ctxt, struct kvm_hyp_req *req)
-{
-	u8 *dst, type = req->type;
-	size_t size;
-
-	if (type == KVM_HYP_LAST_REQ || type >= __KVM_HYP_REQ_TYPE_MAX) {
-		host_ctxt->regs.regs[2] = 0;
-		return;
-	}
-
-	size = kvm_hyp_req_arg_size(type);
-	if (WARN_ON(size > KVM_HYP_REQ_SMCCC_ARG_SIZE_MAX))
-		return;
-
-	dst = (u8 *)&host_ctxt->regs.regs[2];
-	*dst = type;
-
-	memcpy(dst + 1, &req->args, size);
-}
-
-/* Return true if a kvm_hyp_req has been decoded from the SMCCC args */
-static inline bool smccc_to_hyp_req(struct kvm_hyp_req *req, struct arm_smccc_res *res)
-{
-	u8 *src = (u8 *)&res->a2;
-	u8 type = *src;
-
-	if (type == KVM_HYP_LAST_REQ || type >= __KVM_HYP_REQ_TYPE_MAX)
-		return false;
-
-	req->type = type;
-	memcpy(&req->args, src + 1, kvm_hyp_req_arg_size(type));
-
-	return true;
-}
-
-int handle_hyp_req(struct kvm_vcpu *vcpu, struct kvm_hyp_req *req, void *arg);
-
 /*
- * Hypervisor version of kvm_pinned_page. Typically stored in per-vCPU hyp_req
- * page. Packed to allow the biggest possible sglist. 40-bits PFN being the
+ * Hypervisor version of pkvm_mapping, stored in the per-vCPU shared sglist page.
+ * Packed to allow the biggest possible sglist. 40-bits PFN being the
  * biggest PA_BITS value (52) - minimum PAGE_SHIFT (12).
  */
-struct kvm_hyp_pinned_page {
+struct kvm_hyp_sglist_page {
 	u64	pfn : 40;
 	u64	gfn : 40;
 	u8	order;
 } __packed;
 
 /*
- * Get the kvm_hyp_pinned_page after @ppage for the array found in the shared page kvm_hyp_req.
+ * Get the kvm_hyp_sglist_page after @ppage for the array found in the shared page.
  * Also check the entry when @valid is set (useful to read the array).
  */
-static inline struct kvm_hyp_pinned_page *
-next_kvm_hyp_pinned_page(struct kvm_hyp_req *page, struct kvm_hyp_pinned_page *ppage, bool valid)
+static inline struct kvm_hyp_sglist_page *
+next_kvm_hyp_sglist_page(void *page, struct kvm_hyp_sglist_page *ppage, bool valid)
 {
-	void *start = (void *)(page + KVM_HYP_REQ_MAX);
-	void *end = (void *)page + PAGE_SIZE;
+	void *start = page;
+	void *end = page + PAGE_SIZE;
 
 	if (WARN_ON(!PAGE_ALIGNED(page)))
 		return NULL;
 
 	if (!ppage)
-		ppage = (struct kvm_hyp_pinned_page *)start;
+		ppage = (struct kvm_hyp_sglist_page *)start;
 	else
 		ppage++;
 
@@ -1004,6 +1017,7 @@ next_kvm_hyp_pinned_page(struct kvm_hyp_req *page, struct kvm_hyp_pinned_page *p
 
 struct kvm_vcpu_arch {
 	struct kvm_cpu_context ctxt;
+	const struct kvm_vcpu_ops *vcpu_ops;
 
 	/*
 	 * Guest floating point state
@@ -1015,7 +1029,7 @@ struct kvm_vcpu_arch {
 	 * floating point code saves the register state of a task it
 	 * records which view it saved in fp_type.
 	 */
-	void *sve_state;
+	struct arm64_sve_state *sve_state;
 	enum fp_type fp_type;
 	unsigned int sve_max_vl;
 
@@ -1047,11 +1061,10 @@ struct kvm_vcpu_arch {
 	/*
 	 * Don't run the guest (internal implementation need).
 	 *
-	 * Contrary to the flags above, this is set/cleared outside of
-	 * a vcpu context, and thus cannot be mixed with the flags
-	 * themselves (or the flag accesses need to be made atomic).
+	 * Contrary to the flags above, this is updated outside of
+	 * a vcpu context, and thus cannot be mixed with the flags.
 	 */
-	bool pause;
+	atomic_t pause;
 
 	/*
 	 * We maintain more than a single set of debug registers to support
@@ -1084,8 +1097,14 @@ struct kvm_vcpu_arch {
 	/* Cache some mmu pages needed inside spinlock regions */
 	struct kvm_mmu_memory_cache mmu_page_cache;
 
-	/* Pages to top-up the pKVM/EL2 guest pool */
+	/* Pages to top-up the pKVM/EL2 guest stage-2 pool */
 	struct kvm_hyp_memcache stage2_mc;
+
+	/* To be read on ARM_EXCEPTION_PKVM_HYP_REQ */
+	struct pkvm_hyp_req pkvm_hyp_req;
+
+	/* Shared page for large pKVM sglist requests */
+	struct kvm_hyp_sglist_page *kvm_hyp_sglist;
 
 	/* Virtual SError ESR to restore when HCR_EL2.VSE is set */
 	u64 vsesr_el2;
@@ -1105,13 +1124,11 @@ struct kvm_vcpu_arch {
 	/* Per-vcpu TLB for VNCR_EL2 -- NULL when !NV */
 	struct vncr_tlb	*vncr_tlb;
 
-	/* mem cache for pvIOMMU usage in guests. */
-	struct kvm_hyp_memcache iommu_mc;
-
-	/* PAGE_SIZE bound list of requests from the hypervisor to the host. */
-	struct kvm_hyp_req *hyp_reqs;
+	/* Hyp-readable copy of kvm_vcpu::pid */
+	pid_t pid;
 };
 
+#if ARM64_S390_COMMON == 1
 /*
  * Each 'flag' is composed of a comma-separated triplet:
  *
@@ -1202,12 +1219,13 @@ struct kvm_vcpu_arch {
 								\
 		val = READ_ONCE(vs->arch.flagset);		\
 		val &= (m);					\
+		__vcpu_flags_preempt_disable();			\
 		tmp = READ_ONCE(vt->arch.flagset);		\
 		tmp &= ~(m);					\
 		tmp |= val;					\
 		WRITE_ONCE(vt->arch.flagset, tmp);		\
+		__vcpu_flags_preempt_enable();			\
 	} while (0)
-
 
 #define vcpu_get_flag(v, ...)	__vcpu_get_flag((v), __VA_ARGS__)
 #define vcpu_set_flag(v, ...)	__vcpu_set_flag((v), __VA_ARGS__)
@@ -1223,6 +1241,11 @@ struct kvm_vcpu_arch {
 /* pKVM VCPU setup completed */
 #define VCPU_PKVM_FINALIZED	__vcpu_single_flag(cflags, BIT(2))
 
+int kvm_arm_vcpu_finalize(struct kvm_vcpu *vcpu, int feature);
+bool kvm_arm_vcpu_is_finalized(struct kvm_vcpu *vcpu);
+
+#define kvm_arm_vcpu_sve_finalized(vcpu) vcpu_get_flag(vcpu, VCPU_SVE_FINALIZED)
+
 /* Exception pending */
 #define PENDING_EXCEPTION	__vcpu_single_flag(iflags, BIT(0))
 /*
@@ -1234,6 +1257,8 @@ struct kvm_vcpu_arch {
 #define EXCEPT_MASK		__vcpu_single_flag(iflags, GENMASK(3, 1))
 /* Cover both PENDING_EXCEPTION and EXCEPT_MASK for global operations */
 #define PC_UPDATE_REQ		__vcpu_single_flag(iflags, GENMASK(3, 0))
+/* Host-set: the hyp flushes the non-protected vCPU state in on entry */
+#define PKVM_HOST_STATE_DIRTY	__vcpu_single_flag(iflags, BIT(4))
 
 /* Helpers to encode exceptions with minimum fuss */
 #define __EXCEPT_MASK_VAL	unpack_vcpu_flag(EXCEPT_MASK)
@@ -1278,15 +1303,10 @@ struct kvm_vcpu_arch {
 #define IN_NESTED_ERET		__vcpu_single_flag(sflags, BIT(7))
 /* SError pending for nested guest */
 #define NESTED_SERROR_PENDING	__vcpu_single_flag(sflags, BIT(8))
+/* KVM is currently emulating an L2 to L1 exception */
+#define IN_NESTED_EXCEPTION	__vcpu_single_flag(sflags, BIT(9))
 
-/* vcpu running in HYP context (VHE-only) */
-#define VCPU_HYP_CONTEXT	__vcpu_single_flag(iflags, BIT(7))
-/* pKVM host vcpu state is dirty, needs resync (nVHE-only) */
-#define PKVM_HOST_STATE_DIRTY	__vcpu_single_flag(iflags, BIT(7))
-
-/* Pointer to the vcpu's SVE FFR for sve_{save,load}_state() */
-#define vcpu_sve_pffr(vcpu) (kern_hyp_va((vcpu)->arch.sve_state) +	\
-			     sve_ffr_offset((vcpu)->arch.sve_max_vl))
+#endif /* ARM64_S390_COMMON == 1 */
 
 #define vcpu_sve_max_vq(vcpu)	sve_vq_from_vl((vcpu)->arch.sve_max_vl)
 
@@ -1345,7 +1365,7 @@ struct kvm_vcpu_arch {
 #define vcpu_clear_on_unsupported_cpu(vcpu)				\
 	vcpu_clear_flag(vcpu, ON_UNSUPPORTED_CPU)
 
-#define vcpu_gp_regs(v)		(&(v)->arch.ctxt.regs)
+#define vcpu_gp_regs(v)		((v)->arch.ctxt.regs.regs)
 
 /*
  * Only use __vcpu_sys_reg/ctxt_sys_reg if you know you want the
@@ -1428,14 +1448,6 @@ struct kvm_vcpu_stat {
 	u64 exits;
 };
 
-unsigned long kvm_arm_num_regs(struct kvm_vcpu *vcpu);
-int kvm_arm_copy_reg_indices(struct kvm_vcpu *vcpu, u64 __user *indices);
-int kvm_arm_get_reg(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg);
-int kvm_arm_set_reg(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg);
-
-unsigned long kvm_arm_num_sys_reg_descs(struct kvm_vcpu *vcpu);
-int kvm_arm_copy_sys_reg_indices(struct kvm_vcpu *vcpu, u64 __user *uindices);
-
 int __kvm_arm_vcpu_get_events(struct kvm_vcpu *vcpu,
 			      struct kvm_vcpu_events *events);
 
@@ -1444,63 +1456,10 @@ int __kvm_arm_vcpu_set_events(struct kvm_vcpu *vcpu,
 
 void kvm_arm_halt_guest(struct kvm *kvm);
 void kvm_arm_resume_guest(struct kvm *kvm);
+void kvm_pause_vcpu(struct kvm_vcpu *vcpu);
+void kvm_resume_vcpu(struct kvm_vcpu *vcpu);
 
 #define vcpu_has_run_once(vcpu)	(!!READ_ONCE((vcpu)->pid))
-
-#ifndef __KVM_NVHE_HYPERVISOR__
-#define kvm_call_hyp_nvhe_smccc(f, ...)					\
-	({								\
-		struct arm_smccc_res res;				\
-									\
-		arm_smccc_1_1_hvc(KVM_HOST_SMCCC_FUNC(f),		\
-				  ##__VA_ARGS__, &res);			\
-		WARN_ON(res.a0 != SMCCC_RET_SUCCESS);			\
-									\
-		res;							\
-	})
-
-#define kvm_call_hyp_nvhe(f, ...)						\
-	({								\
-		struct arm_smccc_res res;				\
-									\
-		arm_smccc_1_1_hvc(KVM_HOST_SMCCC_FUNC(f),		\
-				  ##__VA_ARGS__, &res);			\
-		WARN_ON(res.a0 != SMCCC_RET_SUCCESS);			\
-									\
-		res.a1;							\
-	})
-
-/*
- * The isb() below is there to guarantee the same behaviour on VHE as on !VHE,
- * where the eret to EL1 acts as a context synchronization event.
- */
-#define kvm_call_hyp(f, ...)						\
-	do {								\
-		if (has_vhe()) {					\
-			f(__VA_ARGS__);					\
-			isb();						\
-		} else {						\
-			kvm_call_hyp_nvhe(f, ##__VA_ARGS__);		\
-		}							\
-	} while(0)
-
-#define kvm_call_hyp_ret(f, ...)					\
-	({								\
-		typeof(f(__VA_ARGS__)) ret;				\
-									\
-		if (has_vhe()) {					\
-			ret = f(__VA_ARGS__);				\
-		} else {						\
-			ret = kvm_call_hyp_nvhe(f, ##__VA_ARGS__);	\
-		}							\
-									\
-		ret;							\
-	})
-#else /* __KVM_NVHE_HYPERVISOR__ */
-#define kvm_call_hyp(f, ...) f(__VA_ARGS__)
-#define kvm_call_hyp_ret(f, ...) f(__VA_ARGS__)
-#define kvm_call_hyp_nvhe(f, ...) f(__VA_ARGS__)
-#endif /* __KVM_NVHE_HYPERVISOR__ */
 
 int handle_exit(struct kvm_vcpu *vcpu, int exception_index);
 void handle_exit_early(struct kvm_vcpu *vcpu, int exception_index);
@@ -1524,12 +1483,23 @@ int __init populate_nv_trap_config(void);
 
 void kvm_calculate_traps(struct kvm_vcpu *vcpu);
 
+#if ARM64_S390_COMMON == 1
+unsigned long kvm_arm_num_regs(struct kvm_vcpu *vcpu);
+int kvm_arm_copy_reg_indices(struct kvm_vcpu *vcpu, u64 __user *indices);
+int kvm_arm_get_reg(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg);
+int kvm_arm_set_reg(struct kvm_vcpu *vcpu, const struct kvm_one_reg *reg);
+
+unsigned long kvm_arm_num_sys_reg_descs(struct kvm_vcpu *vcpu);
+int kvm_arm_copy_sys_reg_indices(struct kvm_vcpu *vcpu, u64 __user *uindices);
+
 /* MMIO helpers */
 void kvm_mmio_write_buf(void *buf, unsigned int len, unsigned long data);
 unsigned long kvm_mmio_read_buf(const void *buf, unsigned int len);
 
 int kvm_handle_mmio_return(struct kvm_vcpu *vcpu);
 int io_mem_abort(struct kvm_vcpu *vcpu, phys_addr_t fault_ipa);
+
+#endif /* ARM64_S390_COMMON == 1 */
 
 /*
  * Returns true if a Performance Monitoring Interrupt (PMI), a.k.a. perf event,
@@ -1545,7 +1515,7 @@ long kvm_hypercall_pv_features(struct kvm_vcpu *vcpu);
 gpa_t kvm_init_stolen_time(struct kvm_vcpu *vcpu);
 void kvm_update_stolen_time(struct kvm_vcpu *vcpu);
 
-bool kvm_arm_pvtime_supported(void);
+bool kvm_arm_pvtime_supported(struct kvm *kvm);
 int kvm_arm_pvtime_set_attr(struct kvm_vcpu *vcpu,
 			    struct kvm_device_attr *attr);
 int kvm_arm_pvtime_get_attr(struct kvm_vcpu *vcpu,
@@ -1638,8 +1608,11 @@ static inline bool cpu_has_spe(u64 dfr0)
 static inline void kvm_init_host_debug_data(void)
 {
 	u64 dfr0 = read_sysreg(id_aa64dfr0_el1);
+	unsigned int pmuver = cpuid_feature_extract_unsigned_field(dfr0,
+								   ID_AA64DFR0_EL1_PMUVer_SHIFT);
 
-	if (cpuid_feature_extract_signed_field(dfr0, ID_AA64DFR0_EL1_PMUVer_SHIFT) > 0)
+	/* pmuv3_implemented() lives in asm/arm_pmuv3.h, which includes this header */
+	if (pmuver != ID_AA64DFR0_EL1_PMUVer_NI && pmuver != ID_AA64DFR0_EL1_PMUVer_IMP_DEF)
 		*host_data_ptr(nr_event_counters) = FIELD_GET(ARMV8_PMU_PMCR_N,
 							      read_sysreg(pmcr_el0));
 
@@ -1739,14 +1712,30 @@ struct kvm *kvm_arch_alloc_vm(void);
 
 #define __KVM_HAVE_ARCH_FLUSH_REMOTE_TLBS_RANGE
 
-#define kvm_vm_is_protected(kvm)	(is_protected_kvm_enabled() && (kvm)->arch.pkvm.is_protected)
+#ifdef __KVM_NVHE_HYPERVISOR__
 
+#define kvm_vm_is_protected(kvm)			\
+	(is_protected_kvm_enabled() && ((kvm)->arch.vm_flavor == VM_PROTECTED_PKVM))
+/*
+ * Accessing vcpu->kvm from nVHE hyp stub is tricky, as we need to convert the
+ * pointer to the hyp VA. With pKVM, the nVHE code runs with the hyp_vcpu,
+ * which is populated correctly and is gated on is_protected_kvm_enabled().
+ */
+#define vcpu_is_protected(vcpu)						\
+	({								\
+		struct kvm *__kvm = READ_ONCE((vcpu)->kvm);		\
+									\
+		(__kvm && kvm_vm_is_protected(__kvm));			\
+	})
+
+#else
+
+#define kvm_vm_is_protected(kvm)	((kvm)->arch.vm_flavor >= __VM_PROTECTED)
 #define vcpu_is_protected(vcpu)		kvm_vm_is_protected((vcpu)->kvm)
 
-int kvm_arm_vcpu_finalize(struct kvm_vcpu *vcpu, int feature);
-bool kvm_arm_vcpu_is_finalized(struct kvm_vcpu *vcpu);
+#define kvm_vm_hyp_is_distrusting(kvm)	((kvm)->arch.vm_flavor >= __VM_DISTRUSTING_HYP)
 
-#define kvm_arm_vcpu_sve_finalized(vcpu) vcpu_get_flag(vcpu, VCPU_SVE_FINALIZED)
+#endif	/* __KVM_NVHE_HYPERVISOR__ */
 
 #define kvm_has_mte(kvm)					\
 	(system_supports_mte() &&				\
@@ -1764,10 +1753,14 @@ static inline bool __vcpu_has_feature(const struct kvm_arch *ka, int feature)
 	return test_bit(feature, ka->vcpu_features);
 }
 
+#if ARM64_S390_COMMON == 1
+
 #define kvm_vcpu_has_feature(k, f)	__vcpu_has_feature(&(k)->arch, (f))
 #define vcpu_has_feature(v, f)	__vcpu_has_feature(&(v)->kvm->arch, (f))
 
 #define kvm_vcpu_initialized(v) vcpu_get_flag(v, VCPU_INITIALIZED)
+
+#endif /* ARM64_S390_COMMON == 1 */
 
 int kvm_trng_call(struct kvm_vcpu *vcpu);
 #ifdef CONFIG_KVM
@@ -1785,6 +1778,7 @@ static inline void kvm_hyp_reserve(void) { }
 
 void kvm_arm_vcpu_power_off(struct kvm_vcpu *vcpu);
 bool kvm_arm_vcpu_stopped(struct kvm_vcpu *vcpu);
+bool kvm_pkvm_vcpu_is_powered_off(struct kvm_vcpu *vcpu);
 
 static inline u64 *__vm_id_reg(struct kvm_arch *ka, u32 reg)
 {
@@ -1899,8 +1893,9 @@ static inline bool kvm_arch_has_irq_bypass(void)
 	return true;
 }
 
-void compute_fgu(struct kvm *kvm, enum fgt_group_id fgt);
-void get_reg_fixed_bits(struct kvm *kvm, enum vcpu_sysreg reg, u64 *res0, u64 *res1);
+void kvm_idregs_enforce_dependencies(struct kvm *kvm);
+void kvm_init_fgu(struct kvm *kvm);
+struct resx get_reg_fixed_bits(struct kvm *kvm, enum vcpu_sysreg reg);
 void check_feature_map(void);
 void kvm_vcpu_load_fgt(struct kvm_vcpu *vcpu);
 
@@ -1925,6 +1920,11 @@ static __always_inline enum fgt_group_id __fgt_reg_to_group_id(enum vcpu_sysreg 
 	case HDFGRTR2_EL2:
 	case HDFGWTR2_EL2:
 		return HDFGRTR2_GROUP;
+	case ICH_HFGRTR_EL2:
+	case ICH_HFGWTR_EL2:
+		return ICH_HFGRTR_GROUP;
+	case ICH_HFGITR_EL2:
+		return ICH_HFGITR_GROUP;
 	default:
 		BUILD_BUG_ON(1);
 	}
@@ -1939,6 +1939,7 @@ static __always_inline enum fgt_group_id __fgt_reg_to_group_id(enum vcpu_sysreg 
 		case HDFGWTR_EL2:					\
 		case HFGWTR2_EL2:					\
 		case HDFGWTR2_EL2:					\
+		case ICH_HFGWTR_EL2:					\
 			p = &(vcpu)->arch.fgt[id].w;			\
 			break;						\
 		default:						\
@@ -1949,186 +1950,82 @@ static __always_inline enum fgt_group_id __fgt_reg_to_group_id(enum vcpu_sysreg 
 		p;							\
 	})
 
-/*
- * Tracks KVM IOCTLs and their associated KVM capabilities.
- */
-struct kvm_ioctl_cap_map {
-	unsigned int ioctl;
-	long ext;
-};
-
-/*
- * Sorted by ioctl to allow for potential binary search,
- * though linear scan is sufficient for this size.
- */
-static const struct kvm_ioctl_cap_map vm_ioctl_caps[] = {
-	{ KVM_CREATE_IRQCHIP, KVM_CAP_IRQCHIP },
-	{ KVM_ARM_SET_DEVICE_ADDR, KVM_CAP_ARM_SET_DEVICE_ADDR },
-	{ KVM_ARM_MTE_COPY_TAGS, KVM_CAP_ARM_MTE },
-	{ KVM_SET_DEVICE_ATTR, KVM_CAP_DEVICE_CTRL },
-	{ KVM_GET_DEVICE_ATTR, KVM_CAP_DEVICE_CTRL },
-	{ KVM_HAS_DEVICE_ATTR, KVM_CAP_DEVICE_CTRL },
-	{ KVM_ARM_SET_COUNTER_OFFSET, KVM_CAP_COUNTER_OFFSET },
-	{ KVM_ARM_GET_REG_WRITABLE_MASKS, KVM_CAP_ARM_SUPPORTED_REG_MASK_RANGES },
-	{ KVM_ARM_PREFERRED_TARGET, KVM_CAP_CORE },
-};
-
-/*
- * Set *ext to the capability.
- * Return 0 if found, or -EINVAL if no IOCTL matches.
- */
-static inline long kvm_get_cap_for_kvm_ioctl(unsigned int ioctl, long *ext)
-{
-	int i;
-
-	for (i = 0; i < ARRAY_SIZE(vm_ioctl_caps); i++) {
-		if (vm_ioctl_caps[i].ioctl == ioctl) {
-			*ext = vm_ioctl_caps[i].ext;
-			return 0;
-		}
-	}
-
-	return -EINVAL;
-}
-
-/* Allocator interface IDs. */
-enum hyp_alloc_mgt_id {
-	__HYP_ALLOC_MGT_HEAP_ID_START__ = 0,
-	HYP_ALLOC_MGT_HEAP_ID = __HYP_ALLOC_MGT_HEAP_ID_START__,
-	HYP_ALLOC_MGT_IOMMU_ID,
-	HYP_ALLOC_MGT_HOSTS2_ID,
-	NR_ALLOC_MGT_IDS
-};
-
-unsigned long __pkvm_reclaim_hyp_alloc_mgt_id(enum hyp_alloc_mgt_id id, unsigned long nr_pages);
-unsigned long __pkvm_reclaim_hyp_alloc_mgt(unsigned long nr_pages);
-unsigned long __pkvm_free_iommu_hyp_memcache(struct kvm_hyp_memcache *mc);
-int __pkvm_topup_hyp_iommu(unsigned long nr_pages, unsigned long sz_alloc, gfp_t gfp);
+long kvm_get_cap_for_kvm_ioctl(unsigned int ioctl, long *ext);
 
 #ifndef __KVM_NVHE_HYPERVISOR__
-struct kvm_iommu_driver {
-	int (*init_driver)(void);
-	int (*get_iommu_id_by_of)(struct device_node *np, pkvm_handle_t *out_id);
-	int (*get_device_iommu_num_ids)(struct device *dev);
-	int (*get_device_iommu_id)(struct device *dev, u32 id,
-				   pkvm_handle_t *out_iommu, u32 *out_sid);
-	int (*get_iommu_endpoint)(struct of_phandle_args *iommu_spec, u64 *out_endpoint);
+struct pkvm_iommu_ops;
+struct pkvm_iommu_sg;
 
+struct pkvm_iommu_driver {
+	int (*init_driver)(void);
 	/* Private to core. */
 	struct list_head node;
-
-	ANDROID_KABI_RESERVE(1);
-	ANDROID_KABI_RESERVE(2);
-	ANDROID_KABI_RESERVE(3);
-	ANDROID_KABI_RESERVE(4);
-	ANDROID_KABI_RESERVE(5);
-	ANDROID_KABI_RESERVE(6);
-	ANDROID_KABI_RESERVE(7);
-	ANDROID_KABI_RESERVE(8);
 };
 
-struct kvm_iommu_ops;
-struct kvm_iommu_sg;
-int kvm_iommu_register_driver(struct kvm_iommu_driver *kern_ops,
-			      size_t pool_pages);
+int pkvm_iommu_register_driver(struct pkvm_iommu_driver *kern_ops,
+			       unsigned int nr_pages);
+int pkvm_iommu_register_hyp_ops(struct pkvm_iommu_ops *hyp_ops, pkvm_handle_t *drv_id);
+int __init pkvm_iommu_init_driver(void);
 
-int kvm_iommu_init_driver(void);
-int kvm_iommu_register_hyp_ops(struct kvm_iommu_ops *hyp_ops, pkvm_handle_t *drv_id);
-int kvm_iommu_init_atomic_pool(struct kvm_hyp_memcache *atomic_mc);
-size_t kvm_iommu_pages(void);
-int kvm_get_iommu_id_by_of(struct device_node *np, pkvm_handle_t *out_id);
-int kvm_get_iommu_endpoint(struct of_phandle_args *iommu_spec, u64 *out_endpoint);
-#endif
-
-#ifndef __KVM_NVHE_HYPERVISOR__
-int pkvm_iommu_resume(int device_id);
+/*
+ * Hypercall wrappers for the kernel IOMMU driver. They resolve the hypervisor
+ * requests (memory top-ups) and retry. map_pages() adds to @total_mapped as it
+ * goes, so a failure can be unwound.
+ */
+int pkvm_iommu_alloc_domain(pkvm_handle_t drv_id, pkvm_handle_t iommu_id,
+			    pkvm_handle_t domain_id, unsigned int type);
+int pkvm_iommu_free_domain(pkvm_handle_t domain_id);
+int pkvm_iommu_attach_dev(pkvm_handle_t iommu_id, pkvm_handle_t domain_id,
+			  unsigned int endpoint, unsigned int pasid,
+			  unsigned int ssid_bits, unsigned long flags);
+int pkvm_iommu_detach_dev(pkvm_handle_t iommu_id, pkvm_handle_t domain_id,
+			  unsigned int endpoint, unsigned int pasid);
+int pkvm_iommu_map_pages(pkvm_handle_t domain_id, unsigned long iova,
+			 phys_addr_t paddr, size_t pgsize, size_t pgcount,
+			 int prot, gfp_t gfp, size_t *total_mapped);
+size_t pkvm_iommu_unmap_pages(pkvm_handle_t domain_id, unsigned long iova,
+			      size_t pgsize, size_t pgcount);
+phys_addr_t pkvm_iommu_iova_to_phys(pkvm_handle_t domain_id, unsigned long iova);
 int pkvm_iommu_suspend(int device_id);
-phys_addr_t kvm_iommu_iova_to_phys(pkvm_handle_t domain_id, unsigned long iova);
-size_t kvm_iommu_unmap_pages(pkvm_handle_t domain_id, unsigned long iova,
-			     size_t pgsize, size_t pgcount);
-int kvm_iommu_map_pages(pkvm_handle_t domain_id, unsigned long iova,
-			phys_addr_t paddr, size_t pgsize, size_t pgcount,
-			int prot, gfp_t gfp, size_t *total_mapped);
-int kvm_iommu_free_domain(pkvm_handle_t domain_id);
-int kvm_iommu_alloc_domain(pkvm_handle_t drv_id, pkvm_handle_t iommu_id,
-			   pkvm_handle_t domain_id, int type);
-int kvm_iommu_detach_dev(pkvm_handle_t iommu_id, pkvm_handle_t domain_id,
-			 unsigned int endpoint, unsigned int pasid);
-int kvm_iommu_attach_dev(pkvm_handle_t iommu_id, pkvm_handle_t domain_id,
-			 unsigned int endpoint, unsigned int pasid,
-			 unsigned int ssid_bits, unsigned long flags);
-int kvm_iommu_attach_dev_nested(pkvm_handle_t iommu_id, pkvm_handle_t domain_id,
-				unsigned int endpoint, unsigned int pasid,
-				unsigned long flags, void *s1_desc_hva,
-				size_t s1_desc_size);
-int kvm_iommu_set_identity(pkvm_handle_t drv_id, pkvm_handle_t iommu,
-			   pkvm_handle_t dev, bool on, unsigned long flags);
-size_t kvm_iommu_map_sg(pkvm_handle_t domain_id, struct kvm_iommu_sg *sg,
-			unsigned long iova, unsigned int nent,
-			unsigned int prot, gfp_t gfp);
-int kvm_iommu_iotlb_inv_nested_domain(pkvm_handle_t domain_id, unsigned long iova, size_t size,
-				      size_t granule, bool leaf);
-int kvm_iommu_nested_cfg_sync(pkvm_handle_t drv_id, pkvm_handle_t iommu_id, void *cmd_desc_hva,
-			      size_t cmd_desc_size);
-int kvm_iommu_page_response(pkvm_handle_t drv_id, pkvm_handle_t iommu_id, unsigned int endpoint,
-			    unsigned int pasid, unsigned int grpid, unsigned int status_code);
+int pkvm_iommu_resume(int device_id);
+int pkvm_iommu_set_identity(pkvm_handle_t drv_id, pkvm_handle_t iommu, u32 dev,
+			    bool on, unsigned long flags);
+int pkvm_iommu_share_hyp_sg(struct pkvm_iommu_sg *sg, unsigned int nents);
+int pkvm_iommu_unshare_hyp_sg(struct pkvm_iommu_sg *sg, unsigned int nents);
+size_t pkvm_iommu_map_sg(pkvm_handle_t domain_id, struct pkvm_iommu_sg *sg,
+			 unsigned long iova, unsigned int nent,
+			 unsigned int prot, gfp_t gfp);
 #endif
 /*
  * Unlike previous android versions, where we supported 1 << 16 domains,
- * this added a lot of unneeded complexity, sharing code and struts with EL1,
+ * this added a lot of unneeded complexity, sharing code and structs with EL1,
  * memory allocation in different contexts and handling error cases.
  * We switched to a static array for simplicity with 512 domains which is more
  * than enough.
  */
 #define KVM_IOMMU_MAX_DOMAINS		512
-#define KVM_IOMMU_MAX_HOST_DOMAINS (KVM_IOMMU_MAX_DOMAINS >> 1)
 
-/* Reserve type for IOMMU core, which means that is a guest. */
-#define KVM_IOMMU_DOMAIN_ANY_TYPE				0
-
-struct kvm_iommu_sg {
+struct pkvm_iommu_sg {
 	phys_addr_t phys;
 	size_t pgsize;
 	unsigned int pgcount;
 };
 
+#define pkvm_iommu_sg_nents_size(n) (PAGE_ALIGN((n) * sizeof(struct pkvm_iommu_sg)))
 
-#define kvm_iommu_sg_nents_size(n) (PAGE_ALIGN((n) * sizeof(struct kvm_iommu_sg)))
-
-static inline unsigned int kvm_iommu_sg_nents_round(unsigned int nents)
+static inline unsigned int pkvm_iommu_sg_nents_round(unsigned int nents)
 {
-	return kvm_iommu_sg_nents_size(nents) / sizeof(struct kvm_iommu_sg);
+	return pkvm_iommu_sg_nents_size(nents) / sizeof(struct pkvm_iommu_sg);
 }
 
-static inline struct kvm_iommu_sg *kvm_iommu_sg_alloc(unsigned int nents, gfp_t gfp)
+static inline struct pkvm_iommu_sg *pkvm_iommu_sg_alloc(unsigned int nents, gfp_t gfp)
 {
-	return alloc_pages_exact(kvm_iommu_sg_nents_size(nents), gfp);
+	return alloc_pages_exact(pkvm_iommu_sg_nents_size(nents), gfp);
 }
 
-static inline void kvm_iommu_sg_free(struct kvm_iommu_sg *sg, unsigned int nents)
+static inline void pkvm_iommu_sg_free(struct pkvm_iommu_sg *sg, unsigned int nents)
 {
-	free_pages_exact(sg, kvm_iommu_sg_nents_size(nents));
+	free_pages_exact(sg, pkvm_iommu_sg_nents_size(nents));
 }
 
-int kvm_iommu_share_hyp_sg(struct kvm_iommu_sg *sg, unsigned int nents);
-int kvm_iommu_unshare_hyp_sg(struct kvm_iommu_sg *sg, unsigned int nents);
-
-int kvm_iommu_guest_alloc_mc(struct kvm_hyp_memcache *mc, u32 pgsize, u32 nr_pages);
-void kvm_iommu_guest_free_mc(struct kvm_hyp_memcache *mc);
-
-
-int kvm_iommu_device_num_ids(struct device *dev);
-int kvm_iommu_device_id(struct device *dev, u32 idx,
-			pkvm_handle_t *out_iommu, u32 *out_sid);
-#define __KVM_HAVE_ARCH_ASSIGNED_DEVICE_GROUP
-
-static inline phys_addr_t kvm_host_pa(void *addr)
-{
-	return __pa(addr);
-}
-
-static inline void *kvm_host_va(phys_addr_t phys)
-{
-	return __va(phys);
-}
 #endif /* __ARM64_KVM_HOST_H__ */

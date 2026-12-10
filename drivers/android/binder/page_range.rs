@@ -132,7 +132,7 @@ pub(crate) struct ShrinkablePageRange {
     pid: Pid,
     /// The mm for the relevant process.
     mm: ARef<Mm>,
-    /// Used to synchronize calls to `vm_insert_page` and `zap_page_range_single`.
+    /// Used to synchronize calls to `vm_insert_page` and `zap_vma_range`.
     #[pin]
     mm_lock: Mutex<()>,
     /// Spinlock protecting changes to pages.
@@ -212,7 +212,7 @@ impl PageInfo {
 
         // SAFETY: The pointer is valid for writing, so also valid for reading.
         if unsafe { (*ptr).is_some() } {
-            pr_err_ratelimited!("set_page called when there is already a page\n");
+            pr_err!("set_page called when there is already a page");
             // SAFETY: We will initialize the page again below.
             unsafe { ptr::drop_in_place(ptr) };
         }
@@ -300,11 +300,11 @@ impl ShrinkablePageRange {
         let num_pages = num_bytes >> PAGE_SHIFT;
 
         if !ptr::eq::<Mm>(&*self.mm, &**vma.mm()) {
-            pr_debug_ratelimited!("Failed to register with vma: invalid vma->vm_mm\n");
+            pr_debug!("Failed to register with vma: invalid vma->vm_mm");
             return Err(EINVAL);
         }
         if num_pages == 0 {
-            pr_debug_ratelimited!("Failed to register with vma: size zero\n");
+            pr_debug!("Failed to register with vma: size zero");
             return Err(EINVAL);
         }
 
@@ -312,7 +312,7 @@ impl ShrinkablePageRange {
 
         // SAFETY: This just initializes the pages array.
         unsafe {
-            let self_ptr = self as *const ShrinkablePageRange;
+            let self_ptr = ptr::from_ref(self);
             for i in 0..num_pages {
                 let info = pages.as_mut_ptr().add(i);
                 (&raw mut (*info).range).write(self_ptr);
@@ -325,7 +325,7 @@ impl ShrinkablePageRange {
 
         let mut inner = self.lock.lock();
         if inner.size > 0 {
-            pr_debug_ratelimited!("Failed to register with vma: already registered\n");
+            pr_debug!("Failed to register with vma: already registered");
             drop(inner);
             return Err(EBUSY);
         }
@@ -353,8 +353,6 @@ impl ShrinkablePageRange {
     ///
     /// Must not be called from an atomic context.
     pub(crate) fn use_range(&self, start: usize, end: usize) -> Result<()> {
-        crate::trace::trace_update_page_range(self.pid, true, start, end);
-
         if start >= end {
             return Ok(());
         }
@@ -367,8 +365,6 @@ impl ShrinkablePageRange {
 
             // SAFETY: The pointer is valid, and we hold the lock so reading from the page is okay.
             if let Some(page) = unsafe { PageInfo::get_page(page_info) } {
-                crate::trace::trace_alloc_lru_start(self.pid, i);
-
                 // Since we're going to use the page, we should remove it from the lru list so that
                 // the shrinker will not free it.
                 //
@@ -377,21 +373,17 @@ impl ShrinkablePageRange {
                 // The shrinker can't free the page between the check and this call to
                 // `list_lru_del` because we hold the lock.
                 unsafe { PageInfo::list_lru_del(page_info, page.nid(), self.shrinker) };
-
-                crate::trace::trace_alloc_lru_end(self.pid, i);
             } else {
                 // We have to allocate a new page. Use the slow path.
                 drop(inner);
-                crate::trace::trace_alloc_page_start(self.pid, i);
                 // SAFETY: `i < end <= inner.size` so `i` is in bounds.
                 match unsafe { self.use_page_slow(i) } {
                     Ok(()) => {}
                     Err(err) => {
-                        pr_warn_ratelimited!("Error in use_page_slow: {:?}\n", err);
+                        pr_warn!("Error in use_page_slow: {:?}", err);
                         return Err(err);
                     }
                 }
-                crate::trace::trace_alloc_page_end(self.pid, i);
                 inner = self.lock.lock();
             }
         }
@@ -485,8 +477,6 @@ impl ShrinkablePageRange {
     ///
     /// May be called from an atomic context.
     pub(crate) fn stop_using_range(&self, start: usize, end: usize) {
-        crate::trace::trace_update_page_range(self.pid, false, start, end);
-
         if start >= end {
             return;
         }
@@ -499,12 +489,8 @@ impl ShrinkablePageRange {
 
             // SAFETY: Okay for reading since we have the lock.
             if let Some(page) = unsafe { PageInfo::get_page(page_info) } {
-                crate::trace::trace_free_lru_start(self.pid, i);
-
                 // SAFETY: The pointer is valid, and it's the right shrinker.
                 unsafe { PageInfo::list_lru_add(page_info, page.nid(), self.shrinker) };
-
-                crate::trace::trace_free_lru_end(self.pid, i);
             }
         }
     }
@@ -543,7 +529,7 @@ impl ShrinkablePageRange {
             // duration of this call to `iterate`, so nobody will change the page.
             let page = unsafe { PageInfo::get_page(page_info) };
             if page.is_none() {
-                pr_warn_ratelimited!("Page is null!\n");
+                pr_warn!("Page is null!");
             }
             let page = page.ok_or(EFAULT)?;
             cb(page, offset, available)?;
@@ -585,7 +571,7 @@ impl ShrinkablePageRange {
         unsafe {
             self.iterate(offset, size_of::<T>(), |page, offset, to_copy| {
                 // SAFETY: The sum of `offset` and `to_copy` is bounded by the size of T.
-                let obj_ptr = (out.as_mut_ptr() as *mut u8).add(out_offset);
+                let obj_ptr = out.as_mut_ptr().cast::<u8>().add(out_offset);
                 // SAFETY: The pointer points is in-bounds of the `out` variable, so it is valid.
                 page.read_raw(obj_ptr, offset, to_copy)?;
                 out_offset += to_copy;
@@ -607,7 +593,7 @@ impl ShrinkablePageRange {
         unsafe {
             self.iterate(offset, size_of_val(obj), |page, offset, to_copy| {
                 // SAFETY: The sum of `offset` and `to_copy` is bounded by the size of T.
-                let obj_ptr = (obj as *const T as *const u8).add(obj_offset);
+                let obj_ptr = ptr::from_ref(obj).cast::<u8>().add(obj_offset);
                 // SAFETY: We have a reference to the object, so the pointer is valid.
                 page.write_raw(obj_ptr, offset, to_copy)?;
                 obj_offset += to_copy;
@@ -716,7 +702,6 @@ unsafe extern "C" fn rust_shrink_free_page(
     _cb_arg: *mut c_void,
 ) -> bindings::lru_status {
     // Fields that should survive after unlocking the lru lock.
-    let pid;
     let page;
     let page_index;
     let mm;
@@ -727,7 +712,7 @@ unsafe extern "C" fn rust_shrink_free_page(
 
     {
         // CAST: The `list_head` field is first in `PageInfo`.
-        let info = item as *mut PageInfo;
+        let info = item.cast::<PageInfo>();
         // SAFETY: The `range` field of `PageInfo` is immutable.
         range_ptr = unsafe { (*info).range };
         // SAFETY: The `range` outlives its `PageInfo` values.
@@ -760,9 +745,6 @@ unsafe extern "C" fn rust_shrink_free_page(
 
         // SAFETY: Both pointers are in bounds of the same allocation.
         page_index = unsafe { info.offset_from(inner.pages) } as usize;
-        pid = range.pid;
-
-        crate::trace::trace_unmap_kernel_start(pid, page_index);
 
         // SAFETY: We hold the spinlock, so we can take the page.
         //
@@ -770,8 +752,6 @@ unsafe extern "C" fn rust_shrink_free_page(
         // `zap_page_range` before we release the mmap lock, so `use_page_slow` will not be able to
         // insert a new page until after our call to `zap_page_range`.
         page = unsafe { PageInfo::take_page(info) };
-
-        crate::trace::trace_unmap_kernel_end(pid, page_index);
 
         // From this point on, we don't access this PageInfo or ShrinkablePageRange again, because
         // they can be freed at any point after we unlock `lru_lock`. This is with the exception of
@@ -782,10 +762,8 @@ unsafe extern "C" fn rust_shrink_free_page(
     unsafe { bindings::spin_unlock(&raw mut (*lru).lock) };
 
     if let Some(vma) = check_vma(&vma_read, range_ptr) {
-        crate::trace::trace_unmap_user_start(pid, page_index);
         let user_page_addr = vma_addr + (page_index << PAGE_SHIFT);
-        vma.zap_page_range_single(user_page_addr, PAGE_SIZE);
-        crate::trace::trace_unmap_user_end(pid, page_index);
+        vma.zap_vma_range(user_page_addr, PAGE_SIZE);
     }
 
     drop(vma_read);

@@ -19,22 +19,12 @@ struct percpu_rw_semaphore {
 #ifdef CONFIG_DEBUG_LOCK_ALLOC
 	struct lockdep_map	dep_map;
 #endif
-	ANDROID_OEM_DATA(1);
 };
-
-void _trace_android_vh_pcpu_rwsem_lock_acquired(struct percpu_rw_semaphore *sem);
-void _trace_android_vh_pcpu_rwsem_lock_released(struct percpu_rw_semaphore *sem);
 
 #ifdef CONFIG_DEBUG_LOCK_ALLOC
 #define __PERCPU_RWSEM_DEP_MAP_INIT(lockname)	.dep_map = { .name = #lockname },
 #else
 #define __PERCPU_RWSEM_DEP_MAP_INIT(lockname)
-#endif
-
-#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
-#define __PERCPU_RWSEM_OEM_DATA_INIT(lockname)	.android_oem_data1 = 0,
-#else
-#define __PERCPU_RWSEM_OEM_DATA_INIT(lockname)
 #endif
 
 #define __DEFINE_PERCPU_RWSEM(name, is_static)				\
@@ -46,7 +36,6 @@ is_static struct percpu_rw_semaphore name = {				\
 	.waiters = __WAIT_QUEUE_HEAD_INITIALIZER(name.waiters),		\
 	.block = ATOMIC_INIT(0),					\
 	__PERCPU_RWSEM_DEP_MAP_INIT(name)				\
-	__PERCPU_RWSEM_OEM_DATA_INIT(name)				\
 }
 
 #define DEFINE_PERCPU_RWSEM(name)		\
@@ -80,7 +69,6 @@ static inline void percpu_down_read_internal(struct percpu_rw_semaphore *sem,
 	 * The preempt_enable() prevents the compiler from
 	 * bleeding the critical section out.
 	 */
-	_trace_android_vh_pcpu_rwsem_lock_acquired(sem);
 	preempt_enable();
 }
 
@@ -113,13 +101,13 @@ static inline bool percpu_down_read_trylock(struct percpu_rw_semaphore *sem)
 	 * bleeding the critical section out.
 	 */
 
-	if (ret) {
-		_trace_android_vh_pcpu_rwsem_lock_acquired(sem);
+	if (ret)
 		rwsem_acquire_read(&sem->dep_map, 0, 1, _RET_IP_);
-	}
 
 	return ret;
 }
+
+extern void __percpu_up_read(struct percpu_rw_semaphore *sem);
 
 static inline void percpu_up_read(struct percpu_rw_semaphore *sem)
 {
@@ -132,20 +120,8 @@ static inline void percpu_up_read(struct percpu_rw_semaphore *sem)
 	if (likely(rcu_sync_is_idle(&sem->rss))) {
 		this_cpu_dec(*sem->read_count);
 	} else {
-		/*
-		 * slowpath; reader will only ever wake a single blocked
-		 * writer.
-		 */
-		smp_mb(); /* B matches C */
-		/*
-		 * In other words, if they see our decrement (presumably to
-		 * aggregate zero, as that is the only time it matters) they
-		 * will also see our critical section.
-		 */
-		this_cpu_dec(*sem->read_count);
-		rcuwait_wake_up(&sem->writer);
+		__percpu_up_read(sem);
 	}
-	_trace_android_vh_pcpu_rwsem_lock_released(sem);
 	preempt_enable();
 }
 
@@ -176,6 +152,7 @@ extern void percpu_free_rwsem(struct percpu_rw_semaphore *);
 	__percpu_init_rwsem(sem, #sem, &rwsem_key);		\
 })
 
+#define percpu_rwsem_is_write_held(sem)	lockdep_is_held_type(sem, 0)
 #define percpu_rwsem_is_held(sem)	lockdep_is_held(sem)
 #define percpu_rwsem_assert_held(sem)	lockdep_assert_held(sem)
 

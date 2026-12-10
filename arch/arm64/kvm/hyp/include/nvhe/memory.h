@@ -31,18 +31,25 @@ enum pkvm_page_state {
 	 * struct hyp_page.
 	 */
 	PKVM_NOPAGE			= BIT(0) | BIT(1),
-	PKVM_MODULE_OWNED_PAGE		= BIT(2),
-	PKVM_MODULE_SHARED_OWNED_PAGE	= BIT(3),
 
 	/*
-	 * Meta-states which aren't encoded directly in the PTE's SW bits (or
+	 * Host-only meta-state, stored in struct hyp_page::__host_state. Shares
+	 * BIT(2) with PKVM_POISON below: that is safe because PKVM_POISON is
+	 * only ever a guest page state (inferred from the stage-2 PTE) and is
+	 * never stored in or compared against __host_state, so the two never
+	 * collide.
+	 */
+	PKVM_MODULE_OWNED_PAGE		= BIT(2),
+
+	/*
+	 * 'Meta-states' which aren't encoded directly in the PTE's SW bits (or
 	 * the hyp_vmemmap entry for the host)
 	 */
-	PKVM_PAGE_RESTRICTED_PROT	= BIT(4),
-	PKVM_MMIO			= BIT(5),
-	PKVM_ACCEPT_MODULE_OWNED	= BIT(6),
+	PKVM_POISON			= BIT(2),
+	PKVM_PAGE_RESTRICTED_PROT	= BIT(3),
+	PKVM_MMIO			= BIT(4),
 };
-#define PKVM_PAGE_STATE_MASK		(BIT(0) | BIT(1))
+#define PKVM_PAGE_STATE_VMEMMAP_MASK	(BIT(0) | BIT(1))
 
 #define PKVM_PAGE_STATE_PROT_MASK	(KVM_PGTABLE_PROT_SW0 | KVM_PGTABLE_PROT_SW1)
 static inline enum kvm_pgtable_prot pkvm_mkstate(enum kvm_pgtable_prot prot,
@@ -72,12 +79,7 @@ struct hyp_page {
 	 */
 	unsigned __hyp_state_comp : 4;
 
-	union {
-		u32 host_share_guest_count;
-
-		/* When the page is hyp owned, a tag may be added */
-		u32 tag;
-	};
+	u32 host_share_guest_count;
 };
 
 extern u64 __hyp_vmemmap;
@@ -112,13 +114,18 @@ static inline void set_host_state(struct hyp_page *p, enum pkvm_page_state state
 
 static inline enum pkvm_page_state get_hyp_state(struct hyp_page *p)
 {
-	return p->__hyp_state_comp ^ PKVM_PAGE_STATE_MASK;
+	return p->__hyp_state_comp ^ PKVM_PAGE_STATE_VMEMMAP_MASK;
 }
 
 static inline void set_hyp_state(struct hyp_page *p, enum pkvm_page_state state)
 {
-	p->__hyp_state_comp = state ^ PKVM_PAGE_STATE_MASK;
+	p->__hyp_state_comp = state ^ PKVM_PAGE_STATE_VMEMMAP_MASK;
 }
+
+#define for_each_hyp_page(__p, __st, __sz)				\
+	for (struct hyp_page *__p = hyp_phys_to_page(__st),		\
+			     *__e = __p + ((__sz) >> PAGE_SHIFT);	\
+	     __p < __e; __p++)
 
 /*
  * Refcounting wrappers for 'struct hyp_page'.

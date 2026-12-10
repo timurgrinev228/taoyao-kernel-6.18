@@ -29,38 +29,27 @@
 #define ARM_LPAE_TCR_PS_48_BIT		0x5ULL
 #define ARM_LPAE_TCR_PS_52_BIT		0x6ULL
 
-typedef u64 arm_lpae_iopte;
-
-void __arm_lpae_sync_pte(arm_lpae_iopte *ptep, int num_entries,
-			 struct io_pgtable_cfg *cfg);
-void __arm_lpae_free_pages(void *pages, size_t size,
-			   struct io_pgtable_cfg *cfg,
-			   void *cookie);
-void *__arm_lpae_alloc_pages(size_t size, gfp_t gfp,
-			     struct io_pgtable_cfg *cfg,
-			     void *cookie);
-void *__arm_lpae_alloc_data(struct io_pgtable_cfg *cfg, size_t size, gfp_t gfp);
-void __arm_lpae_free_data(struct io_pgtable_cfg *cfg, void *p);
-struct io_pgtable *
-arm_64_lpae_alloc_pgtable_s2(struct io_pgtable_cfg *cfg, void *cookie);
-struct io_pgtable *
-arm_64_lpae_alloc_pgtable_s1(struct io_pgtable_cfg *cfg, void *cookie);
-void arm_lpae_free_pgtable(struct io_pgtable *iop);
 void arm_lpae_restrict_pgsizes(struct io_pgtable_cfg *cfg);
 
 #ifndef __KVM_NVHE_HYPERVISOR__
-#define __arm_lpae_virt_to_phys	__pa
-#define __arm_lpae_phys_to_virt	__va
+#include "iommu-pages.h"
+#define arm_lpae_alloc_data(cfg, obj)	({ (void)(cfg); kmalloc_obj(obj); })
+#define arm_lpae_free_data(cfg, p)	({ (void)(cfg); kfree(p); })
+
+static inline void *__arm_lpae_alloc_dma(struct io_pgtable_cfg *cfg, int nid,
+					 gfp_t gfp, size_t size)
+{
+	return iommu_alloc_pages_node_sz(nid, gfp, size);
+}
+
+static inline void __arm_lpae_free_dma(struct io_pgtable_cfg *cfg, void *virt,
+				       size_t size)
+{
+	iommu_free_pages(virt);
+}
+
 #else
-#include <nvhe/memory.h>
-#define __arm_lpae_virt_to_phys	hyp_virt_to_phys
-#define __arm_lpae_phys_to_virt	hyp_phys_to_virt
-#undef WARN_ONCE
-#define WARN_ONCE(condition, format...)	WARN_ON(1)
-struct io_pgtable_ops *kvm_alloc_io_pgtable_ops(enum io_pgtable_fmt fmt,
-						struct io_pgtable_cfg *cfg,
-						void *cookie);
-void kvm_arm_io_pgtable_free(struct io_pgtable *iop);
-#endif /* !__KVM_NVHE_HYPERVISOR__ */
+#include "arm/arm-smmu-v3/pkvm/io-pgtable-arm-hyp.h"
+#endif
 
 #endif /* IO_PGTABLE_ARM_H_ */

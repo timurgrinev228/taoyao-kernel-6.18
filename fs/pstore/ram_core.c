@@ -12,7 +12,6 @@
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/list.h>
-#include <linux/memblock.h>
 #include <linux/rslib.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
@@ -98,16 +97,14 @@ exit:
 static void notrace persistent_ram_encode_rs8(struct persistent_ram_zone *prz,
 	uint8_t *data, size_t len, uint8_t *ecc)
 {
-	uint16_t par_buf[64];
-	uint16_t *par = prz->ecc_info.ecc_size <= ARRAY_SIZE(par_buf) ?
-			par_buf : prz->ecc_info.par;
 	int i;
 
 	/* Initialize the parity buffer */
-	memset(par, 0, prz->ecc_info.ecc_size * sizeof(par[0]));
-	encode_rs8(prz->rs_decoder, data, len, par, 0);
+	memset(prz->ecc_info.par, 0,
+	       prz->ecc_info.ecc_size * sizeof(prz->ecc_info.par[0]));
+	encode_rs8(prz->rs_decoder, data, len, prz->ecc_info.par, 0);
 	for (i = 0; i < prz->ecc_info.ecc_size; i++)
-		ecc[i] = par[i];
+		ecc[i] = prz->ecc_info.par[i];
 }
 
 static int persistent_ram_decode_rs8(struct persistent_ram_zone *prz,
@@ -145,7 +142,6 @@ static void notrace persistent_ram_update_ecc(struct persistent_ram_zone *prz,
 		block += ecc_block_size;
 		par += ecc_size;
 	} while (block < buffer->data + start + count);
-	wmb();
 }
 
 static void persistent_ram_update_header_ecc(struct persistent_ram_zone *prz)
@@ -155,10 +151,8 @@ static void persistent_ram_update_header_ecc(struct persistent_ram_zone *prz)
 	if (!prz->ecc_info.ecc_size)
 		return;
 
-	wmb();
 	persistent_ram_encode_rs8(prz, (uint8_t *)buffer, sizeof(*buffer),
 				  prz->par_header);
-	wmb();
 }
 
 static void persistent_ram_ecc_old(struct persistent_ram_zone *prz)
@@ -234,9 +228,8 @@ static int persistent_ram_init_ecc(struct persistent_ram_zone *prz,
 	}
 
 	/* allocate workspace instead of using stack VLA */
-	prz->ecc_info.par = kmalloc_array(prz->ecc_info.ecc_size,
-					  sizeof(*prz->ecc_info.par),
-					  GFP_KERNEL);
+	prz->ecc_info.par = kmalloc_objs(*prz->ecc_info.par,
+					 prz->ecc_info.ecc_size);
 	if (!prz->ecc_info.par) {
 		pr_err("cannot allocate ECC parity workspace\n");
 		return -ENOMEM;
@@ -248,7 +241,7 @@ static int persistent_ram_init_ecc(struct persistent_ram_zone *prz,
 	numerr = persistent_ram_decode_rs8(prz, buffer, sizeof(*buffer),
 					   prz->par_header);
 	if (numerr > 0) {
-		pr_devel("error in header, %d\n", numerr);
+		pr_info("error in header, %d\n", numerr);
 		prz->corrected_bytes += numerr;
 	} else if (numerr < 0) {
 		pr_info_ratelimited("uncorrectable error in header\n");
@@ -281,7 +274,6 @@ static void notrace persistent_ram_update(struct persistent_ram_zone *prz,
 {
 	struct persistent_ram_buffer *buffer = prz->buffer;
 	memcpy_toio(buffer->data + start, s, count);
-	wmb();
 	persistent_ram_update_ecc(prz, start, count);
 }
 
@@ -291,7 +283,6 @@ static int notrace persistent_ram_update_user(struct persistent_ram_zone *prz,
 	struct persistent_ram_buffer *buffer = prz->buffer;
 	int ret = unlikely(copy_from_user(buffer->data + start, s, count)) ?
 		-EFAULT : 0;
-	wmb();
 	persistent_ram_update_ecc(prz, start, count);
 	return ret;
 }
@@ -446,7 +437,7 @@ static void *persistent_ram_vmap(phys_addr_t start, size_t size,
 		return NULL;
 	}
 
-	pages = kmalloc_array(page_count, sizeof(struct page *), GFP_KERNEL);
+	pages = kmalloc_objs(struct page *, page_count);
 	if (!pages) {
 		pr_err("%s: Failed to allocate array for %u pages\n",
 		       __func__, page_count);
@@ -458,7 +449,7 @@ static void *persistent_ram_vmap(phys_addr_t start, size_t size,
 		pages[i] = pfn_to_page(addr >> PAGE_SHIFT);
 	}
 	/*
-	 * VM_IOREMAP used here to bypass this region during vread()
+	 * VM_IOREMAP used here to bypass this region during vread_iter()
 	 * and kmap_atomic() (i.e. kcore) to avoid __va() failures.
 	 */
 	vaddr = vmap(pages, page_count, VM_MAP | VM_IOREMAP, prot);
@@ -546,13 +537,7 @@ static int persistent_ram_post_init(struct persistent_ram_zone *prz, u32 sig,
 
 	sig ^= PERSISTENT_RAM_SIG;
 
-	if (prz->bad_blocks) {
-		pr_debug("uncorrectable header in %s, resetting buffer\n",
-			 prz->label);
-		prz->bad_blocks = 0;
-		prz->buffer->sig = sig;
-		zap = true;
-	} else if (prz->buffer->sig == sig) {
+	if (prz->buffer->sig == sig) {
 		if (buffer_size(prz) == 0 && buffer_start(prz) == 0) {
 			pr_debug("found existing empty buffer\n");
 			return 0;
@@ -623,7 +608,7 @@ struct persistent_ram_zone *persistent_ram_new(phys_addr_t start, size_t size,
 	struct persistent_ram_zone *prz;
 	int ret = -ENOMEM;
 
-	prz = kzalloc(sizeof(struct persistent_ram_zone), GFP_KERNEL);
+	prz = kzalloc_obj(struct persistent_ram_zone);
 	if (!prz) {
 		pr_err("failed to allocate persistent ram zone\n");
 		goto err;

@@ -71,15 +71,13 @@ static void __trace_do_switch(u64 *saved_trfcr, u64 new_trfcr)
 static void __trace_drain_and_disable(void)
 {
 	u64 *trblimitr_el1 = host_data_ptr(host_debug_state.trblimitr_el1);
+	bool needs_drain = is_protected_kvm_enabled() ?
+			   host_data_test_flag(HAS_TRBE) :
+			   host_data_test_flag(TRBE_ENABLED);
 
-	*trblimitr_el1 = 0;
-
-	if (is_protected_kvm_enabled()) {
-		if (!host_data_test_flag(HAS_TRBE))
-			return;
-	} else {
-		if (!host_data_test_flag(TRBE_ENABLED))
-			return;
+	if (!needs_drain) {
+		*trblimitr_el1 = 0;
+		return;
 	}
 
 	*trblimitr_el1 = read_sysreg_s(SYS_TRBLIMITR_EL1);

@@ -24,70 +24,11 @@
 #include "rsc_mgr.h"
 #include "vm_mgr.h"
 
-/* clang-format off */
-#define RM_RPC_API_VERSION_MASK		GENMASK(3, 0)
-#define RM_RPC_HEADER_WORDS_MASK	GENMASK(7, 4)
-#define RM_RPC_API_VERSION		FIELD_PREP(RM_RPC_API_VERSION_MASK, 1)
-#define RM_RPC_HEADER_WORDS		FIELD_PREP(RM_RPC_HEADER_WORDS_MASK, \
-						(sizeof(struct gunyah_rm_rpc_hdr) / sizeof(u32)))
-#define RM_RPC_API			(RM_RPC_API_VERSION | RM_RPC_HEADER_WORDS)
-
-#define RM_RPC_TYPE_CONTINUATION	0x0
-#define RM_RPC_TYPE_REQUEST		0x1
-#define RM_RPC_TYPE_REPLY		0x2
-#define RM_RPC_TYPE_NOTIF		0x3
-#define RM_RPC_TYPE_MASK		GENMASK(1, 0)
-
-#define GUNYAH_RM_MAX_NUM_FRAGMENTS		62
-#define RM_RPC_FRAGMENTS_MASK		GENMASK(7, 2)
-/* clang-format on */
-
 struct gunyah_rm_log {
 	uint32_t write_idx;
 	uint32_t size;
 
 	char buffer[];
-};
-
-struct gunyah_rm_rpc_hdr {
-	u8 api;
-	u8 type;
-	__le16 seq;
-	__le32 msg_id;
-} __packed;
-
-struct gunyah_rm_rpc_reply_hdr {
-	struct gunyah_rm_rpc_hdr hdr;
-	__le32 err_code; /* GUNYAH_RM_ERROR_* */
-} __packed;
-
-#define GUNYAH_RM_MSGQ_MSG_SIZE 240
-#define GUNYAH_RM_PAYLOAD_SIZE \
-	(GUNYAH_RM_MSGQ_MSG_SIZE - sizeof(struct gunyah_rm_rpc_hdr))
-
-/* RM Error codes */
-enum gunyah_rm_error {
-	/* clang-format off */
-	GUNYAH_RM_ERROR_OK			= 0x0,
-	GUNYAH_RM_ERROR_UNIMPLEMENTED		= 0xFFFFFFFF,
-	GUNYAH_RM_ERROR_NOMEM			= 0x1,
-	GUNYAH_RM_ERROR_NORESOURCE		= 0x2,
-	GUNYAH_RM_ERROR_DENIED			= 0x3,
-	GUNYAH_RM_ERROR_INVALID			= 0x4,
-	GUNYAH_RM_ERROR_BUSY			= 0x5,
-	GUNYAH_RM_ERROR_ARGUMENT_INVALID	= 0x6,
-	GUNYAH_RM_ERROR_HANDLE_INVALID		= 0x7,
-	GUNYAH_RM_ERROR_VALIDATE_FAILED		= 0x8,
-	GUNYAH_RM_ERROR_MAP_FAILED		= 0x9,
-	GUNYAH_RM_ERROR_MEM_INVALID		= 0xA,
-	GUNYAH_RM_ERROR_MEM_INUSE		= 0xB,
-	GUNYAH_RM_ERROR_MEM_RELEASED		= 0xC,
-	GUNYAH_RM_ERROR_VMID_INVALID		= 0xD,
-	GUNYAH_RM_ERROR_LOOKUP_FAILED		= 0xE,
-	GUNYAH_RM_ERROR_IRQ_INVALID		= 0xF,
-	GUNYAH_RM_ERROR_IRQ_INUSE		= 0x10,
-	GUNYAH_RM_ERROR_IRQ_RELEASED		= 0x11,
-	/* clang-format on */
 };
 
 struct gunyah_rm_info {
@@ -99,75 +40,6 @@ struct gunyah_rm_info {
 	__le32 tx_msgq_max_msg_size;
 	__le32 rx_msgq_queue_depth;
 	__le32 rx_msgq_max_msg_size;
-};
-
-/**
- * struct gunyah_rm_message - Represents a complete message from resource manager
- * @payload: Combined payload of all the fragments (msg headers stripped off).
- * @size: Size of the payload received so far.
- * @msg_id: Message ID from the header.
- * @type: RM_RPC_TYPE_REPLY or RM_RPC_TYPE_NOTIF.
- * @num_fragments: total number of fragments expected to be received.
- * @fragments_received: fragments received so far.
- * @reply: Fields used for request/reply sequences
- */
-struct gunyah_rm_message {
-	void *payload;
-	size_t size;
-	u32 msg_id;
-	u8 type;
-
-	u8 num_fragments;
-	u8 fragments_received;
-
-	/**
-	 * @ret: Linux return code, there was an error processing message
-	 * @seq: Sequence ID for the main message.
-	 * @rm_error: For request/reply sequences with standard replies
-	 * @seq_done: Signals caller that the RM reply has been received
-	 */
-	struct {
-		int ret;
-		u16 seq;
-		enum gunyah_rm_error rm_error;
-		struct completion seq_done;
-	} reply;
-};
-
-/**
- * struct gunyah_rm - private data for communicating w/Gunyah resource manager
- * @tx_ghrsc: message queue resource to TX to RM
- * @rx_ghrsc: message queue resource to RX from RM
- * @active_rx_message: ongoing gunyah_rm_message for which we're receiving fragments
- * @call_xarray: xarray to allocate & lookup sequence IDs for Request/Response flows
- * @next_seq: next ID to allocate (for xa_alloc_cyclic)
- * @recv_msg: cached allocation for Rx messages
- * @send_msg: cached allocation for Tx messages. Must hold @send_lock to manipulate.
- * @send_lock: synchronization to allow only one request to be sent at a time
- * @send_ready: completed when we know Tx message queue can take more messages
- * @nh: notifier chain for clients interested in RM notification messages
- * @miscdev: /dev/gunyah
- * @parent_fwnode: Parent IRQ fwnode to translate Gunyah hwirqs to Linux irqs
- */
-struct gunyah_rm {
-	struct gunyah_resource tx_ghrsc;
-	struct gunyah_resource rx_ghrsc;
-	struct gunyah_rm_message *active_rx_message;
-
-	struct xarray call_xarray;
-	u32 next_seq;
-
-	unsigned char recv_msg[GUNYAH_RM_MSGQ_MSG_SIZE];
-	unsigned char send_msg[GUNYAH_RM_MSGQ_MSG_SIZE];
-	struct mutex send_lock;
-	struct completion send_ready;
-	struct blocking_notifier_head nh;
-
-	struct auxiliary_device adev;
-	struct miscdevice miscdev;
-	struct fwnode_handle *parent_fwnode;
-
-	struct notifier_block pm_nb;
 };
 
 /**
@@ -551,6 +423,8 @@ again:
 	return gunyah_error_remap(gunyah_error);
 }
 
+static void gunyah_rm_set_vcpu_capid(struct gunyah_rm *rm, u64 capid);
+
 static int gunyah_rm_send_request(struct gunyah_rm *rm, u32 message_id,
 				  const void *req_buf, size_t req_buf_size,
 				  struct gunyah_rm_message *message)
@@ -564,6 +438,7 @@ static int gunyah_rm_send_request(struct gunyah_rm *rm, u32 message_id,
 	u32 cont_fragments = 0;
 	size_t payload_size;
 	bool push;
+	enum gunyah_error gh_err;
 	int ret;
 
 	if (req_buf_size >
@@ -599,6 +474,30 @@ static int gunyah_rm_send_request(struct gunyah_rm *rm, u32 message_id,
 					  push);
 		if (ret)
 			break;
+
+		/* Call to yield should be made immediately after last message is sent */
+		if (push) {
+			u64 capid = READ_ONCE(rm->vcpu_capid);
+
+			if (capid != GUNYAH_CAPID_INVAL) {
+				gh_err = gunyah_hypercall_vcpu_yield(capid);
+				if (gh_err != GUNYAH_ERROR_OK) {
+					switch (gh_err) {
+					case GUNYAH_ERROR_UNIMPLEMENTED:
+					case GUNYAH_ERROR_CSPACE_CAP_NULL:
+					case GUNYAH_ERROR_CSPACE_CAP_REVOKED:
+					case GUNYAH_ERROR_CSPACE_WRONG_OBJ_TYPE:
+					case GUNYAH_ERROR_CSPACE_INSUF_RIGHTS:
+					case GUNYAH_ERROR_ARG_INVAL:
+						pr_warn_once("vcpu_yield unsupported or capid invalid (%d), disabling\n", gh_err);
+						gunyah_rm_set_vcpu_capid(rm, GUNYAH_CAPID_INVAL);
+						break;
+					default:
+						break;
+					}
+				}
+			}
+		}
 
 		hdr_template.type =
 			FIELD_PREP(RM_RPC_TYPE_MASK, RM_RPC_TYPE_CONTINUATION) |
@@ -707,6 +606,11 @@ out:
 	return ret;
 }
 EXPORT_SYMBOL_GPL(gunyah_rm_call);
+
+static void gunyah_rm_set_vcpu_capid(struct gunyah_rm *rm, u64 capid)
+{
+	WRITE_ONCE(rm->vcpu_capid, capid);
+}
 
 int gunyah_rm_notifier_register(struct gunyah_rm *rm, struct notifier_block *nb)
 {
@@ -936,6 +840,8 @@ static int gunyah_rm_hibernation_restore(struct notifier_block *nb,
 					 unsigned long action, void *data)
 {
 	struct gunyah_rm *rm;
+	struct gunyah_rm_hyp_resources *res = NULL;
+	u32 i, hyp_res_entries;
 	int ret;
 
 	rm = container_of(nb, struct gunyah_rm, pm_nb);
@@ -948,6 +854,7 @@ static int gunyah_rm_hibernation_restore(struct notifier_block *nb,
 		free_irq(rm->rx_ghrsc.irq, rm);
 		irq_dispose_mapping(rm->rx_ghrsc.irq);
 		gunyah_unmap_addrspace_info_area();
+		gunyah_rm_set_vcpu_capid(rm, GUNYAH_CAPID_INVAL);
 		break;
 	case PM_POST_HIBERNATION:
 		/* Fetch the latest RM info from addrspace info area */
@@ -979,6 +886,19 @@ static int gunyah_rm_hibernation_restore(struct notifier_block *nb,
 			free_irq(rm->tx_ghrsc.irq, rm);
 			goto err;
 		}
+
+		/* re-query GUNYAH_VMID_ROOT_VM resources after both IRQs are live */
+		if (!gunyah_rm_get_hyp_resources(rm, GUNYAH_VMID_ROOT_VM, &res)) {
+			hyp_res_entries = le32_to_cpu(res->n_entries);
+			for (i = 0; i < hyp_res_entries; i++) {
+				if (res->entries[i].type == GUNYAH_RESOURCE_TYPE_VCPU &&
+				    le64_to_cpu(res->entries[i].cap_id) != GUNYAH_CAPID_INVAL) {
+					gunyah_rm_set_vcpu_capid(rm, le64_to_cpu(res->entries[i].cap_id));
+					break;
+				}
+			}
+			kfree(res);
+		}
 		break;
 	default:
 		return NOTIFY_DONE;
@@ -995,11 +915,15 @@ static int __init gunyah_rm_init(void)
 {
 	struct device_node *parent_irq_node;
 	struct gunyah_rm *rm __free(kfree) = NULL;
+	struct gunyah_rm_hyp_resources *res = NULL;
 	int ret;
+	u32 i, hyp_res_entries;
 
 	rm = kzalloc(sizeof(*rm), GFP_KERNEL);
 	if (!rm)
 		return -ENOMEM;
+
+	rm->vcpu_capid = GUNYAH_CAPID_INVAL;
 
 	of_node_get(of_root);
 	parent_irq_node = of_irq_find_parent(of_root);
@@ -1009,7 +933,7 @@ static int __init gunyah_rm_init(void)
 	}
 	of_node_put(of_root);
 
-	rm->parent_fwnode = of_node_to_fwnode(parent_irq_node);
+	rm->parent_fwnode = of_fwnode_handle(parent_irq_node);
 	if (!rm->parent_fwnode) {
 		pr_err("Failed to find interrupt parent domain of resource manager\n");
 		return -ENODEV;
@@ -1051,6 +975,22 @@ static int __init gunyah_rm_init(void)
 	rm->miscdev.name = "gunyah";
 	rm->miscdev.minor = MISC_DYNAMIC_MINOR;
 	rm->miscdev.fops = &gunyah_dev_fops;
+
+	/*
+	 * Query RM's own vCPU capid so gunyah_rm_send_request() can donate
+	 * the timeslice to RM on each RPC call.
+	 */
+	if (!gunyah_rm_get_hyp_resources(rm, GUNYAH_VMID_ROOT_VM, &res)) {
+		hyp_res_entries = le32_to_cpu(res->n_entries);
+		for (i = 0; i < hyp_res_entries; i++) {
+			if (res->entries[i].type == GUNYAH_RESOURCE_TYPE_VCPU &&
+			    le64_to_cpu(res->entries[i].cap_id) != GUNYAH_CAPID_INVAL) {
+				gunyah_rm_set_vcpu_capid(rm, le64_to_cpu(res->entries[i].cap_id));
+				break;
+			}
+		}
+		kfree(res);
+	}
 
 	ret = misc_register(&rm->miscdev);
 	if (ret) {

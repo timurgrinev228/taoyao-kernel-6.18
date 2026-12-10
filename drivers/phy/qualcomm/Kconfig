@@ -77,6 +77,16 @@ config PHY_QCOM_QMP_PCIE
 	  Enable this to support the QMP PCIe PHY transceiver that is used
 	  with PCIe controllers on Qualcomm chips.
 
+config PHY_QCOM_QMP_PCIE_MULTIPHY
+	tristate "Qualcomm QMP PCIe Multi PHY Driver"
+	depends on PCI || COMPILE_TEST
+	select GENERIC_PHY
+	help
+	  Enable this to support the QMP PCIe PHY transceiver that is used
+	  with PCIe controllers on Qualcomm chips. This PHY is a single
+	  multi-lane QMP block that can be configured either as one wide
+	  link or as multiple narrower independent links (bifurcation).
+
 config PHY_QCOM_QMP_PCIE_8996
 	tristate "Qualcomm QMP PCIe 8996 PHY Driver"
 	depends on PCI || COMPILE_TEST
@@ -232,23 +242,3 @@ config PHY_QCOM_SGMII_ETH
 	help
 	  Enable this to support the internal SerDes/SGMII PHY on various
 	  Qualcomm chipsets.
-
-config PHY_QCOM_UFS
-	tristate "Qualcomm Technologies, Inc. UFS PHY driver"
-	depends on OF && ARCH_QCOM
-	select GENERIC_PHY
-	help
-	  Enables support for UFS PHY on Qualcomm Technologies, Inc.
-	  chipsets.
-	  This driver together with the UFS PHY controller specific
-	  driver enables the UFS PHY support for Qualcomm Technologies, Inc.
-	  chips.
-
-config PHY_QCOM_UFS_V4_YUPIK
-	tristate "Qualcomm Technologies, Inc. UFS Yupik Phy Driver"
-	depends on PHY_QCOM_UFS
-	help
-	  This configuration option adds support for the UFS
-	  PHY present on QCOM Yupik chipsets.
-	  This is required to enable UFS on Yupik chipset.
-	  To compile this driver as a module, choose M here.

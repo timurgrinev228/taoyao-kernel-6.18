@@ -23,10 +23,21 @@ config REMOTEPROC_CDEV
 
 	  It's safe to say N if you don't want to use this interface.
 
+config AMD_MBV_BRAM_REMOTEPROC
+	tristate "AMD MicroBlaze/V BRAM-based remoteproc support"
+	depends on OF && COMMON_CLK && (GPIOLIB || COMPILE_TEST)
+	help
+	  Say y or m here to support a MicroBlaze/V BRAM-based remote
+	  processor managed through the remoteproc framework.
+
+	  If unsure, say N.
+
 config IMX_REMOTEPROC
 	tristate "i.MX remoteproc support"
 	depends on ARCH_MXC
 	depends on HAVE_ARM_SMCCC
+	depends on IMX_SCMI_CPU_DRV || !IMX_SCMI_CPU_DRV
+	depends on IMX_SCMI_LMM_DRV || !IMX_SCMI_LMM_DRV
 	select MAILBOX
 	help
 	  Say y here to support iMX's remote processors via the remote
@@ -174,7 +185,7 @@ config QCOM_Q6V5_COMMON
 	depends on QCOM_SMEM
 
 config QCOM_Q6V5_ADSP
-	tristate "Qualcomm Technology Inc ADSP Peripheral Image Loader"
+	tristate "Qualcomm ADSP Peripheral Image Loader"
 	depends on OF && ARCH_QCOM
 	depends on QCOM_SMEM
 	depends on RPMSG_QCOM_SMD || RPMSG_QCOM_SMD=n
@@ -208,6 +219,7 @@ config QCOM_Q6V5_MSS
 	select QCOM_Q6V5_COMMON
 	select QCOM_RPROC_COMMON
 	select QCOM_SCM
+	select QCOM_PAS
 	help
 	  Say y here to support the Qualcomm self-authenticating modem
 	  subsystem based on Hexagon V5. The TrustZone based system is
@@ -228,6 +240,7 @@ config QCOM_Q6V5_PAS
 	select QCOM_Q6V5_COMMON
 	select QCOM_RPROC_COMMON
 	select QCOM_SCM
+	select QCOM_PAS
 	help
 	  Say y here to support the TrustZone based Peripheral Image Loader for
 	  the Qualcomm remote processors. This is commonly used to control
@@ -269,16 +282,6 @@ config QCOM_SYSMON
 	  Say y here if your system runs firmware on any other subsystems, e.g.
 	  modem or DSP.
 
-config QCOM_MSM_SUBSYS
-	tristate "Qualcomm msm_subsys interface for remote processors"
-	depends on OF && QCOM_RPROC_COMMON
-	help
-	  Vendor services built for the msm_subsys driver start the modem and
-	  hold the DSPs by opening /dev/subsys_<name>, find them and poll their
-	  state in /sys/bus/msm_subsys, and set their restart level there.
-	  This driver gives that interface to the remote processors listed in
-	  the device tree.
-
 config QCOM_WCNSS_PIL
 	tristate "Qualcomm WCNSS Peripheral Image Loader"
 	depends on OF && ARCH_QCOM
@@ -290,7 +293,7 @@ config QCOM_WCNSS_PIL
 	select QCOM_MDT_LOADER
 	select QCOM_PIL_INFO
 	select QCOM_RPROC_COMMON
-	select QCOM_SCM
+	select QCOM_PAS
 	help
 	  Say y here to support the Peripheral Image Loader for loading WCNSS
 	  firmware and boot the core on e.g. MSM8974, MSM8916. The firmware is
@@ -324,7 +327,6 @@ config ST_SLIM_REMOTEPROC
 config STM32_RPROC
 	tristate "STM32 remoteproc support"
 	depends on ARCH_STM32 || COMPILE_TEST
-	depends on REMOTEPROC
 	select MAILBOX
 	help
 	  Say y here to support STM32 MCU processors via the
@@ -388,40 +390,6 @@ config XLNX_R5_REMOTEPROC
 
 	  It's safe to say N if not interested in using RPU r5f cores.
 
-config QCOM_SYSMON_QUIET_LEGACY_RETRY
-	def_bool MACH_XIAOMI_TAOYAO
-
-config QCOM_MSM_SUBSYS_WPSS_PARENT_WAKEUP
-	def_bool MACH_XIAOMI_TAOYAO
-
 endif # REMOTEPROC
-
-config RPROC_SYSMON_NOTIF_TIMEOUT
-	int "Sysmon notifications timeout in ms"
-	default 10000
-	help
-	  The amount of time, in milliseconds, that should elapse between
-	  the start and end of sysmon notifications, before a warning
-	  is emitted.
-
-config RPROC_SYSMON_SHUTDOWN_NOTIF_TIMEOUT
-	int "Sysmon notifications timeout in ms"
-	default 10000
-	help
-	  This is a debug feature where a kernel panic is triggered when
-	  there is no acknowledgment there from the subsystem shutdown
-	  request.
-
-	  The amount of time, in milliseconds, that should elapse between
-	  the start and end of sysmon notifications, before a warning
-	  is emitted.
-
-config RPROC_SSR_NOTIF_TIMEOUT
-	int "SSR notifier timeout in ms"
-	default 10000
-	help
-	  The amount of time, in milliseconds, that should elapse between
-	  the start and end of SSR notifications through the subsystem
-	  notifier, before a warning is emitted.
 
 endmenu

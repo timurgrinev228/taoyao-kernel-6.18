@@ -10,6 +10,7 @@
 #include <linux/file.h>
 #include <linux/kref.h>
 #include <linux/maple_tree.h>
+#include <linux/mm.h>
 #include <linux/mutex.h>
 #include <linux/pagemap.h>
 #include <linux/rbtree.h>
@@ -165,15 +166,15 @@ int gunyah_vm_mmio_write(struct gunyah_vm *ghvm, u64 addr, u32 len, u64 data);
  * folio_mmapped() - Returns true if the folio is mapped into any vma
  * @folio: Folio to test
  */
-static bool folio_mmapped(struct folio *folio)
+static inline bool folio_mmapped(struct folio *folio)
 {
 	struct address_space *mapping = folio->mapping;
 	struct vm_area_struct *vma;
 	bool ret = false;
 
 	i_mmap_lock_read(mapping);
-	vma_interval_tree_foreach(vma, &mapping->i_mmap, folio->index,
-				  folio->index + folio_nr_pages(folio)) {
+	mapping_rmap_tree_foreach(vma, mapping, folio->index,
+				  folio->index + folio_nr_pages(folio) - 1) {
 		ret = true;
 		break;
 	}

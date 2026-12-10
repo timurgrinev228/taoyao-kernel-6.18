@@ -13,7 +13,6 @@
 #include <asm/spectre.h>
 
 #include <nvhe/early_alloc.h>
-#include <nvhe/errno.h>
 #include <nvhe/gfp.h>
 #include <nvhe/memory.h>
 #include <nvhe/mem_protect.h>
@@ -96,6 +95,59 @@ int pkvm_alloc_private_va_range(size_t size, unsigned long *haddr)
 		*haddr = addr;
 
 	return ret;
+}
+
+/**
+ * pkvm_map_private_va_range() - Map a physical range into the private VA range
+ * @haddr:	The virtual address in the private range.
+ * @phys:	The physical address to map.
+ * @size:	The size of the range to map.
+ *
+ * The hypervisor VA @haddr must have been first allocated with
+ * pkvm_alloc_private_va_range(). The created mapping can later be removed
+ * with pkvm_remove_mappings().
+ *
+ * Return: 0 on success, negative error code on failure.
+ */
+int pkvm_map_private_va_range(void *haddr, phys_addr_t phys, size_t size)
+{
+	unsigned long addr = (unsigned long)haddr;
+	int ret;
+
+	if (!PAGE_ALIGNED(addr | phys | size))
+		return -EINVAL;
+
+	guard(hyp_spinlock)(&pkvm_pgd_lock);
+
+	if (addr < __io_map_base || addr >= __io_map_next)
+		return -EINVAL;
+
+	if (size > __io_map_next - addr)
+		return -EINVAL;
+
+	ret = kvm_pgtable_hyp_map(&pkvm_pgtable, addr, size, phys, PAGE_HYP);
+	if (ret)
+		kvm_pgtable_hyp_unmap(&pkvm_pgtable, addr, size);
+
+	return ret;
+}
+
+/**
+ * pkvm_private_va_range_pa - Translate a private VA to a physical address.
+ * @va:		The private virtual address to translate.
+ *
+ * Return: The physical address corresponding to @va.
+ */
+phys_addr_t pkvm_private_va_range_pa(void *va)
+{
+	kvm_pte_t pte;
+	s8 level;
+
+	guard(hyp_spinlock)(&pkvm_pgd_lock);
+	WARN_ON(kvm_pgtable_get_leaf(&pkvm_pgtable, (u64)va, &pte, &level, 0));
+	WARN_ON(!kvm_pte_valid(pte));
+
+	return kvm_pte_to_phys(pte) + ((u64)va & (kvm_granule_size(level) - 1));
 }
 
 int __pkvm_create_private_mapping(phys_addr_t phys, size_t size,
@@ -208,17 +260,6 @@ int __pkvm_unmap_module_pages(u64 pfn, void *va, u64 nr_pages)
 	return 0;
 }
 
-int __hyp_allocator_map(unsigned long va, phys_addr_t phys)
-{
-	int ret = __pkvm_create_mappings(va, PAGE_SIZE, phys, PAGE_HYP);
-
-	/* Let's not confuse the hyp_alloc callers who will try to top-up pointlessly on -ENOMEM */
-	if (ret == -ENOMEM)
-		ret = -EBUSY;
-
-	return ret;
-}
-
 int pkvm_create_mappings_locked(void *from, void *to, enum kvm_pgtable_prot prot)
 {
 	unsigned long start = (unsigned long)from;
@@ -259,16 +300,33 @@ unsigned long pkvm_remove_mappings_locked(void *from, void *to)
 {
 	unsigned long size = (unsigned long)to - (unsigned long)from;
 
+	hyp_assert_lock_held(&pkvm_pgd_lock);
+
 	return kvm_pgtable_hyp_unmap(&pkvm_pgtable, (u64)from, size);
 }
 
+/**
+ * pkvm_remove_mappings - Remove mappings from the hypervisor page-table
+ * @from:	The starting virtual address of the range to remove
+ * @to:		The ending virtual address of the range to remove
+ *
+ * The range [@from, @to) can be a subset of the range previously mapped by
+ * pkvm_create_mappings(), as the latter enforces PTE-level mappings. However,
+ * it cannot be a subset of a range mapped by pkvm_map_private_va_range() as
+ * that function allows block mappings which the hypervisor page-table does not
+ * split.
+ */
 void pkvm_remove_mappings(void *from, void *to)
 {
-	unsigned long size = (unsigned long)to - (unsigned long)from;
+	u64 size;
 
-	hyp_spin_lock(&pkvm_pgd_lock);
+	WARN_ON(from > to);
+	to = PTR_ALIGN(to, PAGE_SIZE);
+	from = PTR_ALIGN_DOWN(from, PAGE_SIZE);
+	size = (u64)to - (u64)from;
+
+	guard(hyp_spinlock)(&pkvm_pgd_lock);
 	WARN_ON(pkvm_remove_mappings_locked(from, to) != size);
-	hyp_spin_unlock(&pkvm_pgd_lock);
 }
 
 int hyp_back_vmemmap(phys_addr_t back)
@@ -369,12 +427,12 @@ static void *fixmap_map_slot(struct hyp_fixmap_slot *slot, phys_addr_t phys)
 	WRITE_ONCE(*ptep, pte);
 	dsb(ishst);
 
-	return (void *)slot->addr + offset_in_page(phys);
+	return (void *)slot->addr;
 }
 
 void *hyp_fixmap_map(phys_addr_t phys)
 {
-	return fixmap_map_slot(this_cpu_ptr(&fixmap_slots), phys);
+	return fixmap_map_slot(this_cpu_ptr(&fixmap_slots), phys) + offset_in_page(phys);
 }
 
 static void fixmap_clear_slot(struct hyp_fixmap_slot *slot)
@@ -400,7 +458,7 @@ static void fixmap_clear_slot(struct hyp_fixmap_slot *slot)
 	 * https://lore.kernel.org/kvm/20221017115209.2099-1-will@kernel.org/T/#mf10dfbaf1eaef9274c581b81c53758918c1d0f03
 	 */
 	dsb(ishst);
-	__tlbi_level(vale2is, __TLBI_VADDR(addr, 0), level);
+	__tlbi_level(vale2is, addr, level);
 	__tlbi_sync_s1ish_hyp();
 	isb();
 }
@@ -496,7 +554,7 @@ void *hyp_fixblock_map(phys_addr_t phys, size_t *size)
 #ifdef HAS_FIXBLOCK
 	*size = PMD_SIZE;
 	hyp_spin_lock(&hyp_fixblock_lock);
-	return fixmap_map_slot(&hyp_fixblock_slot, phys);
+	return fixmap_map_slot(&hyp_fixblock_slot, phys) + offset_in_page(phys);
 #else
 	*size = PAGE_SIZE;
 	return hyp_fixmap_map(phys);
@@ -615,7 +673,7 @@ static int check_page_ownership(phys_addr_t phys)
 			return -EPERM;
 	}
 
-	ret = kvm_pgtable_get_leaf(&host_mmu.pgt, phys, &pte, NULL);
+	ret = kvm_pgtable_get_leaf(&host_mmu.pgt, phys, &pte, NULL, 0);
 	if (ret)
 		return ret;
 
@@ -660,19 +718,17 @@ int pkvm_check_host_ownership(void)
 				BIT(pkvm_pgtable.ia_bits - 2), &walker);
 }
 
-/* Note: The caller has to use a local copy of the arg */
 static void *admit_host_page(void *arg, unsigned long order)
 {
-	phys_addr_t p;
 	struct kvm_hyp_memcache *host_mc = arg;
 	unsigned long mc_order;
-	int ret;
+	phys_addr_t p;
 
 	if (!host_mc->nr_pages)
-		return ERR_PTR(-EINVAL);
+		return NULL;
 
-	mc_order = FIELD_GET(~PAGE_MASK, host_mc->head);
-	BUG_ON(order != mc_order);
+	if (FIELD_GET(~PAGE_MASK, host_mc->head) != order)
+		return NULL;
 
 	p = host_mc->head & PAGE_MASK;
 	/*
@@ -681,11 +737,10 @@ static void *admit_host_page(void *arg, unsigned long order)
 	 * __pkvm_host_donate_hyp() takes care of races for us, so if it
 	 * succeeds we're good to go.
 	 */
-	ret = __pkvm_host_donate_hyp(hyp_phys_to_pfn(p), 1 << order);
-	if (ret)
-		return ERR_PTR(ret);
+	if (__pkvm_host_donate_hyp(hyp_phys_to_pfn(p), 1 << order))
+		return NULL;
 
-	return pop_hyp_memcache(host_mc, hyp_phys_to_virt, &order);
+	return pop_hyp_memcache(host_mc, hyp_phys_to_virt, &mc_order);
 }
 
 /* Refill our local memcache by popping pages from the one provided by the host. */
@@ -702,44 +757,27 @@ int refill_memcache(struct kvm_hyp_memcache *mc, unsigned long min_pages,
 	return ret;
 }
 
-phys_addr_t __pkvm_private_range_pa(void *va)
-{
-	kvm_pte_t pte;
-	s8 level;
-
-	hyp_spin_lock(&pkvm_pgd_lock);
-	WARN_ON(kvm_pgtable_get_leaf(&pkvm_pgtable, (u64)va, &pte, &level));
-	hyp_spin_unlock(&pkvm_pgd_lock);
-
-	BUG_ON(!kvm_pte_valid(pte));
-
-	return kvm_pte_to_phys(pte) + offset_in_page(va);
-}
-
 /* The host passed a mc, fill a pool with the pages in it. */
 int refill_hyp_pool(struct hyp_pool *pool, struct kvm_hyp_memcache *host_mc)
 {
 	struct kvm_hyp_memcache tmp = *host_mc;
 	unsigned long order;
 	void *p;
-	int ret;
 
 	while (tmp.nr_pages) {
 		order = FIELD_GET(~PAGE_MASK, tmp.head);
-		if (order > pool->max_order)
+		if (order > pool->max_order ||
+		    !IS_ALIGNED(tmp.head & PAGE_MASK, PAGE_SIZE << order))
 			return -EINVAL;
 
 		p = admit_host_page(&tmp, order);
-		if (IS_ERR_OR_NULL(p))
-			return p ? PTR_ERR(p) : -EINVAL;
+		if (!p)
+			return -EINVAL;
 		*host_mc = tmp;
 
-		ret = hyp_pool_admit(pool, hyp_virt_to_page(p), order);
-		if (ret) {
-			push_hyp_memcache(host_mc, p, hyp_virt_to_phys, order);
-			WARN_ON(__pkvm_hyp_donate_host(hyp_virt_to_pfn(p), 1 << order));
-			return ret;
-		}
+		hyp_virt_to_page(p)->order = order;
+		hyp_set_page_refcounted(hyp_virt_to_page(p));
+		hyp_put_page(pool, p);
 	}
 
 	return 0;
@@ -748,36 +786,34 @@ int refill_hyp_pool(struct hyp_pool *pool, struct kvm_hyp_memcache *host_mc)
 /*
  * Remove target pages from the pool and put them in a memcache,
  * so the host can reclaim them.
- *
- * It is not possible to reclaim pages from the pool range unless:
- *   * __hyp_pool_set_range_reclaimable()
- *   * @force is set
  */
-int reclaim_hyp_pool(struct hyp_pool *pool, struct kvm_hyp_memcache *host_mc, int nr_pages,
-		     bool force)
+int reclaim_hyp_pool(struct hyp_pool *pool, struct kvm_hyp_memcache *host_mc,
+		     int nr_pages)
 {
-	u8 order = 0;
+	struct hyp_page *page;
+	u8 order;
 	void *p;
-	int ret;
 
 	while (nr_pages > 0) {
-		p = hyp_alloc_pages(pool, order);
+		p = hyp_alloc_pages(pool, 0);
 		if (!p)
 			return -ENOMEM;
 
-		/*
-		 * Pools with external pages can return higher order allocation
-		 * than requested, so rely on the actual order of the page in
-		 * the reclaim.
-		 */
-		order = hyp_virt_to_page(p)->order;
-		nr_pages -= 1 << order;
+		page = hyp_virt_to_page(p);
 
-		ret = hyp_pool_reclaim(pool, hyp_virt_to_page(p), order, force);
-		if (ret) {
-			hyp_put_page(pool, p);
-			return ret;
-		}
+		order = page->order;
+		nr_pages -= (1 << order);
+
+		/*
+		 * For a compound page all the tail pages should normally
+		 * have page->order == HYP_NO_ORDER which would need to be
+		 * cleared one by one. But in this instance, the order 0
+		 * allocation above can only return an _external_ compound
+		 * page which is in fact ignored by the buddy logic, and the
+		 * tail pages are never touched.
+		 */
+		page->refcount = 0;
+		page->order = 0;
 
 		push_hyp_memcache(host_mc, p, hyp_virt_to_phys, order);
 		WARN_ON(__pkvm_hyp_donate_host(hyp_virt_to_pfn(p), 1 << order));

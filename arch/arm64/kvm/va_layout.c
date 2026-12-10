@@ -156,9 +156,6 @@ void kvm_apply_hyp_module_relocations(struct pkvm_el2_module *mod,
 		WARN_ON(aarch64_insn_write_literal_u64(ptr,
 					(u64)(((void *)va - mod->sections.start) + mod->hyp_va)));
 	}
-
-	sync_icache_aliases((unsigned long)mod->text.start,
-			    (unsigned long)mod->text.end);
 }
 
 static u32 compute_instruction(int n, u32 rd, u32 rn)

@@ -7,8 +7,7 @@
 #ifdef CONFIG_BPF_LIRC_MODE2
 int lirc_prog_attach(const union bpf_attr *attr, struct bpf_prog *prog);
 int lirc_prog_detach(const union bpf_attr *attr);
-int lirc_prog_query(const union bpf_attr *attr, union bpf_attr __user *uattr,
-		    u32 uattr_size);
+int lirc_prog_query(const union bpf_attr *attr, union bpf_attr __user *uattr);
 #else
 static inline int lirc_prog_attach(const union bpf_attr *attr,
 				   struct bpf_prog *prog)
@@ -22,8 +21,7 @@ static inline int lirc_prog_detach(const union bpf_attr *attr)
 }
 
 static inline int lirc_prog_query(const union bpf_attr *attr,
-				  union bpf_attr __user *uattr,
-				  u32 uattr_size)
+				  union bpf_attr __user *uattr)
 {
 	return -EINVAL;
 }

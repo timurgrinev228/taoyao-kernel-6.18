@@ -6,12 +6,15 @@ config GKI_HIDDEN_DRM_CONFIGS
 	select DRM_MIPI_DSI
 	select DRM_PRIVACY_SCREEN if (X86)
 	select DRM_TTM if (HAS_IOMEM && DRM)
-	select DRM_CLIENT if (DRM)
+	select DRM_BRIDGE_CONNECTOR
+	select DRM_DISPLAY_DP_HELPER
+	select DRM_DISPLAY_HDCP_HELPER
+	select DRM_DISPLAY_HDMI_HELPER
+	select GPU_BUDDY if (DRM && X86)
 	select HMM_MIRROR if (DRM)
 	select VIDEOMODE_HELPERS
 	select WANT_DEV_COREDUMP
 	select INTERVAL_TREE
-        select DRM_BRIDGE_CONNECTOR if (DRM && ARM64)
 	help
 	  Dummy config option used to enable hidden DRM configs.
 	  These are normally selected implicitly when including a
@@ -51,6 +54,7 @@ config GKI_HIDDEN_SND_CONFIGS
 	select SND_PCM_ELD
 	select SND_JACK
 	select SND_JACK_INPUT_DEV
+	select ACPI_NHLT if (ACPI)
 	select SND_INTEL_NHLT if (ACPI)
 	help
 	  Dummy config option used to enable hidden SND configs.
@@ -117,7 +121,7 @@ config GKI_HIDDEN_X86_CONFIGS
 # drivers, so it is lower impact to disable IOMMU_IO_PGTABLE_LPAE here
 config GKI_HIDDEN_QCOM_CONFIGS
 	bool "Hidden QCOM configs needed for GKI"
-	select QCOM_SMEM_STATE
+	select QCOM_SMEM_STATE if (ARCH_QCOM)
 	select QCOM_GDSC if (ARCH_QCOM)
 	select IOMMU_IO_PGTABLE_LPAE if (ARCH_QCOM && 64BIT)
 	select INTERCONNECT_QCOM if (ARCH_QCOM)
@@ -220,7 +224,6 @@ config GKI_HIDDEN_RPMSG_CONFIGS
 
 config GKI_HIDDEN_GPU_CONFIGS
 	bool "Hidden GPU configuration needed for GKI"
-	select TEGRA_HOST1X_CONTEXT_BUS if ARCH_TEGRA
 	select TRACE_GPU_MEM
 	help
 	  Dummy config option used to enable the hidden GPU config.
@@ -257,7 +260,6 @@ config GKI_HIDDEN_NET_CONFIGS
 config GKI_HIDDEN_PHY_CONFIGS
 	bool "Hidden PHY configuration needed for GKI"
 	select GENERIC_PHY_MIPI_DPHY
-	select PHY_PACKAGE
 	help
 	  Dummy config option used to enable the hidden PHY configs,
 	  required by various SoC platforms.
@@ -280,7 +282,7 @@ config GKI_HIDDEN_ETHERNET_CONFIGS
 
 config GKI_HIDDEN_IOMMU_CONFIGS
 	bool "Hidden IOMMU configuration needed for GKI"
-	select IOMMU_SVA
+	select IOMMU_SVA if (ARM64 || X86)
 	help
 	  Dummy config used to enable hidden IOMMU configs. These are
 	  normally selected implicitly when a module that relies on it is
@@ -300,21 +302,6 @@ config GKI_HIDDEN_XFRM_OFFLOAD_CONFIGS
 	help
 	  Dummy config option used to enable the IPsec offload hidden
 	  config, required by various SoC platforms.
-
-config GKI_DYNAMIC_TASK_STRUCT_SIZE
-	bool "Dynamic task_struct size needed for GKI"
-	select ARCH_WANTS_DYNAMIC_TASK_STRUCT
-	help
-	  Avoid static allocation of memory for vendor data in task_struct.
-
-config GKI_TASK_STRUCT_VENDOR_SIZE_MAX
-	int "Max vendor data size in bytes"
-	default 512
-	depends on GKI_DYNAMIC_TASK_STRUCT_SIZE
-	help
-	  Allows vendor to choose the maximum size which can be added to
-	  task_struct dynamically when the GKI_DYNAMIC_TASK_STRUCT_SIZE
-	  option is enabled.
 
 # Atrocities needed for
 # a) building GKI modules in separate tree, or
@@ -353,7 +340,6 @@ config GKI_HACKS_TO_FIX
 	select GKI_HIDDEN_DMA_CONFIGS
 	select GKI_HIDDEN_IOMMU_CONFIGS
 	select GKI_HIDDEN_XFRM_OFFLOAD_CONFIGS
-	select GKI_DYNAMIC_TASK_STRUCT_SIZE
 	select MIN_HEAP
 
 	help

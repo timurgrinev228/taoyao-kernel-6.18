@@ -29,16 +29,8 @@
 #include <linux/numa.h>
 #include <linux/limits.h>
 #include <asm/irq_remapping.h>
-#include <asm/kvm_host.h>
-
-#ifdef __PKVM_HYP__
-#include <asm/pkvm_spinlock.h>
-#include "memory.h"
-#include "debug.h"
-#endif
 
 #include "iommu.h"
-#ifndef __PKVM_HYP__
 #include "../irq_remapping.h"
 #include "../iommu-pages.h"
 #include "perf.h"
@@ -55,7 +47,7 @@ struct dmar_res_callback {
 
 /*
  * Assumptions:
- * 1) The hotplug framework guarentees that DMAR unit will be hot-added
+ * 1) The hotplug framework guarantees that DMAR unit will be hot-added
  *    before IO devices managed by that unit.
  * 2) The hotplug framework guarantees that DMAR unit will be hot-removed
  *    after IO devices managed by that unit.
@@ -107,7 +99,7 @@ void *dmar_alloc_dev_scope(void *start, void *end, int *cnt)
 	if (*cnt == 0)
 		return NULL;
 
-	return kcalloc(*cnt, sizeof(struct dmar_dev_scope), GFP_KERNEL);
+	return kzalloc_objs(struct dmar_dev_scope, *cnt);
 }
 
 void dmar_free_dev_scope(struct dmar_dev_scope **devices, int *cnt)
@@ -923,51 +915,106 @@ dmar_validate_one_drhd(struct acpi_dmar_header *entry, void *arg)
 	return 0;
 }
 
-static int __init intel_iommu_init_nop(void) { return 0; }
-
-static inline void setup_iommu_init_hooks(void)
+/*
+ * Centralized helper for deciding the force_on policy
+ *
+ * dmar off policies (for DMA Remapping) are defined from stronger
+ * (more negative values) to weaker (less negative values).
+ *
+ * When a force_on type is passed in, it is associated to a reference
+ * level for comparison. force_on is permitted when dmar is in a
+ * off policy less negative than the reference level (if the policy is
+ * on then the check is always true).
+ *
+ * For supported force_on types:
+ *
+ * - DMAR_FORCEON_TBOOT: tboot strictly requires DMA remapping for secure
+ *   boot hence supersedes any user opts ("iommu=off" or "intel_iommu=off")
+ *   and weaker off policies. But if firmware forces DMA remapping off (by
+ *   setting DMAR_REMAP_OPT_OUT in the DMAR table), no force_on is allowed.
+ *   Firmware settings must be changed to unblock tboot.
+ *
+ * - DMAR_FORCEON_PLATFORM: external-facing devices requires DMA
+ *   remapping to prevent malicious downstream external devices from
+ *   composing DMA attacks. force_on is permitted only if dmar policy is
+ *   off by build configurations (CONFIG_INTEL_IOMMU_DEFAULT_ON=off).
+ *
+ * In a nutshell, "trusted boot environment" is considered stronger than
+ * "user choices", which in turn is stronger than "platform opt-in hint".
+ * But they are all meaningless when it's forced off by "firmware".
+ */
+bool dmar_can_force_on(enum dmar_force_on force_on)
 {
-	if (enable_pkvm) {
-		/*
-		 * iommu_init happens during pkvm initialization
-		 * and hence a nop here.
-		 */
-		x86_init.iommu.iommu_init = intel_iommu_init_nop;
-	} else {
-		x86_init.iommu.iommu_init = intel_iommu_init;
+	int level;
+
+	switch (force_on) {
+	case DMAR_FORCEON_TBOOT:
+		level = DMAR_USER_OFF;
+		break;
+	case DMAR_FORCEON_PLATFORM:
+		level = DMAR_DEFAULT_OFF;
+		break;
+	default:
+		level = INT_MAX;
+		pr_warn("Unsupported force_on type (%d)\n", force_on);
+		break;
 	}
-	/*
-	 * Set iommu_shutdown hook regardless of pkvm.
-	 * pkvm won't get a chance to shutdown iommu cleanly
-	 * on reboot as we don't reprivilege at reboot. So,
-	 * let the host do it in its normal shutdown flow.
-	 */
-	x86_platform.iommu_shutdown = intel_iommu_shutdown;
+
+	return dmar_policy >= level;
+}
+
+static bool dmar_required(void)
+{
+	if (dmar_policy_on())
+		return true;
+
+	if (!intel_iommu_tboot_noforce && tboot_enabled())
+		return dmar_can_force_on(DMAR_FORCEON_TBOOT);
+
+	if (dmar_platform_optin())
+		return dmar_can_force_on(DMAR_FORCEON_PLATFORM);
+
+	return false;
 }
 
 void __init detect_intel_iommu(void)
 {
-	int ret;
 	struct dmar_res_callback validate_drhd_cb = {
 		.cb[ACPI_DMAR_TYPE_HARDWARE_UNIT] = &dmar_validate_one_drhd,
 		.ignore_unhandled = true,
 	};
+	struct acpi_table_dmar *dmar;
+	int ret;
 
 	down_write(&dmar_global_lock);
+	if (no_iommu)
+		dmar_policy = DMAR_USER_OFF;
+
 	ret = dmar_table_detect();
-	if (!ret)
-		ret = dmar_walk_dmar_table((struct acpi_table_dmar *)dmar_tbl,
-					   &validate_drhd_cb);
-	if (!ret && !no_iommu && !iommu_detected &&
-	    (!dmar_disabled || dmar_platform_optin())) {
+	if (!ret) {
+		dmar = (struct acpi_table_dmar *)dmar_tbl;
+		ret = dmar_walk_dmar_table(dmar, &validate_drhd_cb);
+	}
+
+	if (ret)
+		goto out;
+
+	if (dmar->flags & DMAR_REMAP_OPT_OUT) {
+		dmar_policy = DMAR_FW_OFF;
+		pr_info("Firmware forces DMA remapping off\n");
+		pr_info("Any user opt or tboot/platform force_on will be ignored\n");
+	}
+
+	if (!iommu_detected && dmar_required()) {
 		iommu_detected = 1;
 		/* Make sure ACS will be enabled */
 		pci_request_acs();
 	}
 
-	if (!ret)
-		setup_iommu_init_hooks();
+	x86_init.iommu.iommu_init = intel_iommu_init;
+	x86_platform.iommu_shutdown = intel_iommu_shutdown;
 
+out:
 	if (dmar_tbl) {
 		acpi_put_table(dmar_tbl);
 		dmar_tbl = NULL;
@@ -1010,8 +1057,8 @@ static int map_iommu(struct intel_iommu *iommu, struct dmar_drhd_unit *drhd)
 		goto release;
 	}
 
-	iommu->cap = dmar_readq(iommu, DMAR_CAP_REG);
-	iommu->ecap = dmar_readq(iommu, DMAR_ECAP_REG);
+	iommu->cap = readq(iommu->reg + DMAR_CAP_REG);
+	iommu->ecap = readq(iommu->reg + DMAR_ECAP_REG);
 
 	if (iommu->cap == (uint64_t)-1 && iommu->ecap == (uint64_t)-1) {
 		err = -EINVAL;
@@ -1045,8 +1092,8 @@ static int map_iommu(struct intel_iommu *iommu, struct dmar_drhd_unit *drhd)
 		int i;
 
 		for (i = 0; i < DMA_MAX_NUM_ECMDCAP; i++) {
-			iommu->ecmdcap[i] = dmar_readq(iommu, DMAR_ECCAP_REG +
-						       i * DMA_ECMD_REG_STEP);
+			iommu->ecmdcap[i] = readq(iommu->reg + DMAR_ECCAP_REG +
+						  i * DMA_ECMD_REG_STEP);
 		}
 	}
 
@@ -1074,7 +1121,7 @@ static int alloc_iommu(struct dmar_drhd_unit *drhd)
 		return -EINVAL;
 	}
 
-	iommu = kzalloc(sizeof(*iommu), GFP_KERNEL);
+	iommu = kzalloc_obj(*iommu);
 	if (!iommu)
 		return -ENOMEM;
 
@@ -1127,8 +1174,9 @@ static int alloc_iommu(struct dmar_drhd_unit *drhd)
 	spin_lock_init(&iommu->lock);
 	ida_init(&iommu->domain_ida);
 	mutex_init(&iommu->did_lock);
+	iommu->max_domain_id = cap_ndoms(iommu->cap);
 
-	ver = dmar_readl(iommu, DMAR_VER_REG);
+	ver = readl(iommu->reg + DMAR_VER_REG);
 	pr_info("%s: reg_base_addr %llx ver %d:%d cap %llx ecap %llx\n",
 		iommu->name,
 		(unsigned long long)drhd->reg_base_addr,
@@ -1137,7 +1185,7 @@ static int alloc_iommu(struct dmar_drhd_unit *drhd)
 		(unsigned long long)iommu->ecap);
 
 	/* Reflect status in gcmd */
-	sts = dmar_readl(iommu, DMAR_GSTS_REG);
+	sts = readl(iommu->reg + DMAR_GSTS_REG);
 	if (sts & DMA_GSTS_IRES)
 		iommu->gcmd |= DMA_GCMD_IRE;
 	if (sts & DMA_GSTS_TES)
@@ -1216,6 +1264,7 @@ static void free_iommu(struct intel_iommu *iommu)
 
 	if (iommu->qi) {
 		iommu_free_pages(iommu->qi->desc);
+		kfree(iommu->qi->desc_status);
 		kfree(iommu->qi);
 	}
 
@@ -1226,7 +1275,6 @@ static void free_iommu(struct intel_iommu *iommu)
 	ida_free(&dmar_seq_ids, iommu->seq_id);
 	kfree(iommu);
 }
-#endif /* !__PKVM_HYP__ */
 
 /*
  * Reclaim all the submitted descriptors which have completed its work.
@@ -1267,8 +1315,8 @@ static const char *qi_type_string(u8 type)
 
 static void qi_dump_fault(struct intel_iommu *iommu, u32 fault)
 {
-	unsigned int head = dmar_readl(iommu, DMAR_IQH_REG);
-	u64 iqe_err = dmar_readq(iommu, DMAR_IQER_REG);
+	unsigned int head = readl(iommu->reg + DMAR_IQH_REG);
+	u64 iqe_err = readq(iommu->reg + DMAR_IQER_REG);
 	struct qi_desc *desc = iommu->qi->desc + head;
 
 	if (fault & DMA_FSTS_IQE)
@@ -1300,17 +1348,15 @@ static int qi_check_fault(struct intel_iommu *iommu, int index, int wait_index)
 {
 	u32 fault;
 	int head, tail;
-#ifndef __PKVM_HYP__
 	struct device *dev;
 	u64 iqe_err, ite_sid;
-#endif
 	struct q_inval *qi = iommu->qi;
 	int shift = qi_shift(iommu);
 
 	if (qi->desc_status[wait_index] == QI_ABORT)
 		return -EAGAIN;
 
-	fault = dmar_readl(iommu, DMAR_FSTS_REG);
+	fault = readl(iommu->reg + DMAR_FSTS_REG);
 	if (fault & (DMA_FSTS_IQE | DMA_FSTS_ITE | DMA_FSTS_ICE))
 		qi_dump_fault(iommu, fault);
 
@@ -1320,7 +1366,7 @@ static int qi_check_fault(struct intel_iommu *iommu, int index, int wait_index)
 	 * is cleared.
 	 */
 	if (fault & DMA_FSTS_IQE) {
-		head = dmar_readl(iommu, DMAR_IQH_REG);
+		head = readl(iommu->reg + DMAR_IQH_REG);
 		if ((head >> shift) == index) {
 			struct qi_desc *desc = qi->desc + head;
 
@@ -1331,7 +1377,7 @@ static int qi_check_fault(struct intel_iommu *iommu, int index, int wait_index)
 			 */
 			memcpy(desc, qi->desc + (wait_index << shift),
 			       1 << shift);
-			dmar_writel(iommu, DMAR_FSTS_REG, DMA_FSTS_IQE);
+			writel(DMA_FSTS_IQE, iommu->reg + DMAR_FSTS_REG);
 			pr_info("Invalidation Queue Error (IQE) cleared\n");
 			return -EINVAL;
 		}
@@ -1342,21 +1388,19 @@ static int qi_check_fault(struct intel_iommu *iommu, int index, int wait_index)
 	 * No new descriptors are fetched until the ITE is cleared.
 	 */
 	if (fault & DMA_FSTS_ITE) {
-		head = dmar_readl(iommu, DMAR_IQH_REG);
+		head = readl(iommu->reg + DMAR_IQH_REG);
 		head = ((head >> shift) - 1 + QI_LENGTH) % QI_LENGTH;
-		tail = dmar_readl(iommu, DMAR_IQT_REG);
+		tail = readl(iommu->reg + DMAR_IQT_REG);
 		tail = ((tail >> shift) - 1 + QI_LENGTH) % QI_LENGTH;
 
-#ifndef __PKVM_HYP__
 		/*
 		 * SID field is valid only when the ITE field is Set in FSTS_REG
 		 * see Intel VT-d spec r4.1, section 11.4.9.9
 		 */
-		iqe_err = dmar_readq(iommu, DMAR_IQER_REG);
+		iqe_err = readq(iommu->reg + DMAR_IQER_REG);
 		ite_sid = DMAR_IQER_REG_ITESID(iqe_err);
-#endif
 
-		dmar_writel(iommu, DMAR_FSTS_REG, DMA_FSTS_ITE);
+		writel(DMA_FSTS_ITE, iommu->reg + DMAR_FSTS_REG);
 		pr_info("Invalidation Time-out Error (ITE) cleared\n");
 
 		do {
@@ -1365,25 +1409,12 @@ static int qi_check_fault(struct intel_iommu *iommu, int index, int wait_index)
 			head = (head - 1 + QI_LENGTH) % QI_LENGTH;
 		} while (head != tail);
 
-#ifndef __PKVM_HYP__
 		/*
 		 * If device was released or isn't present, no need to retry
 		 * the ATS invalidate request anymore.
 		 *
 		 * 0 value of ite_sid means old VT-d device, no ite_sid value.
 		 * see Intel VT-d spec r4.1, section 11.4.9.9
-		 *
-		 * NOTE: with pKVM, ATS is only enabled for devices listed in
-		 * SATC (see is_dev_in_satc() gating in iommu_set_lm_ce()/
-		 * iommu_set_sm_ce()), and SATC devices are SoC-integrated and
-		 * not hot-removable, so the device-released/not-present
-		 * scenario handled here cannot occur as a result of device
-		 * unplug by the user. It may still occur if the device is
-		 * malfunctioning or if an abrupt device removal is triggered
-		 * by host kernel or (importantly!) by privileged host userspace
-		 * via sysfs. Thus it may still cause a hard lockup of the
-		 * system due to an infinite ATS invalidate retry loop in these
-		 * cases.
 		 */
 		if (ite_sid) {
 			dev = device_rbtree_find(iommu, ite_sid);
@@ -1391,33 +1422,17 @@ static int qi_check_fault(struct intel_iommu *iommu, int index, int wait_index)
 			    !pci_device_is_present(to_pci_dev(dev)))
 				return -ETIMEDOUT;
 		}
-#endif
 		if (qi->desc_status[wait_index] == QI_ABORT)
 			return -EAGAIN;
 	}
 
 	if (fault & DMA_FSTS_ICE) {
-		dmar_writel(iommu, DMAR_FSTS_REG, DMA_FSTS_ICE);
+		writel(DMA_FSTS_ICE, iommu->reg + DMAR_FSTS_REG);
 		pr_info("Invalidation Completion Error (ICE) cleared\n");
 	}
 
 	return 0;
 }
-
-#ifdef __PKVM_HYP__
-#undef raw_spin_lock
-#define raw_spin_lock(lock) pkvm_spin_lock(lock)
-#undef raw_spin_unlock
-#define raw_spin_unlock(lock) pkvm_spin_unlock(lock)
-#undef raw_spin_lock_irqsave
-#define raw_spin_lock_irqsave(lock, flags) pkvm_spin_lock(lock)
-#undef raw_spin_unlock_irqrestore
-#define raw_spin_unlock_irqrestore(lock, flags) pkvm_spin_unlock(lock)
-
-#define trace_qi_submit(...)
-#undef virt_to_phys
-#define virt_to_phys(ptr) __pkvm_pa(ptr)
-#endif
 
 /*
  * Function to submit invalidation descriptors of all types to the queued
@@ -1430,28 +1445,18 @@ int qi_submit_sync(struct intel_iommu *iommu, struct qi_desc *desc,
 		   unsigned int count, unsigned long options)
 {
 	struct q_inval *qi = iommu->qi;
-#ifndef __PKVM_HYP__
 	s64 devtlb_start_ktime = 0;
 	s64 iotlb_start_ktime = 0;
 	s64 iec_start_ktime = 0;
-#endif
 	struct qi_desc wait_desc;
 	int wait_index, index;
-#ifndef __PKVM_HYP__
 	unsigned long flags;
-#endif
 	int offset, shift;
 	int rc, i;
-#ifndef __PKVM_HYP__
 	u64 type;
-#endif
 
 	if (!qi)
 		return 0;
-
-#ifndef __PKVM_HYP__
-	if (WARN_ON_ONCE(pkvm_enabled()))
-		return -EOPNOTSUPP;
 
 	type = desc->qw0 & GENMASK_ULL(3, 0);
 
@@ -1466,7 +1471,6 @@ int qi_submit_sync(struct intel_iommu *iommu, struct qi_desc *desc,
 	if (type == QI_IEC_TYPE &&
 	    dmar_latency_enabled(iommu, DMAR_LATENCY_INV_IEC))
 		iec_start_ktime = ktime_to_ns(ktime_get());
-#endif /* !__PKVM_HYP__ */
 
 restart:
 	rc = 0;
@@ -1514,7 +1518,7 @@ restart:
 	 * update the HW tail register indicating the presence of
 	 * new descriptors.
 	 */
-	dmar_writel(iommu, DMAR_IQT_REG, qi->free_head << shift);
+	writel(qi->free_head << shift, iommu->reg + DMAR_IQT_REG);
 
 	while (READ_ONCE(qi->desc_status[wait_index]) != QI_DONE) {
 		/*
@@ -1550,7 +1554,6 @@ restart:
 	if (rc == -EAGAIN)
 		goto restart;
 
-#ifndef __PKVM_HYP__
 	if (iotlb_start_ktime)
 		dmar_latency_update(iommu, DMAR_LATENCY_INV_IOTLB,
 				ktime_to_ns(ktime_get()) - iotlb_start_ktime);
@@ -1562,7 +1565,6 @@ restart:
 	if (iec_start_ktime)
 		dmar_latency_update(iommu, DMAR_LATENCY_INV_IEC,
 				ktime_to_ns(ktime_get()) - iec_start_ktime);
-#endif
 
 	return rc;
 }
@@ -1574,17 +1576,6 @@ void qi_global_iec(struct intel_iommu *iommu)
 {
 	struct qi_desc desc;
 
-#ifndef __PKVM_HYP__
-	if (pkvm_enabled()) {
-		int ret = pkvm_iec_flush(iommu, true, 0, 0);
-
-		if (ret)
-			pr_warn("%s: iommu%d: pkvm_iec_flush failed!\n",
-				__func__, iommu->seq_id);
-		return;
-	}
-#endif
-
 	desc.qw0 = QI_IEC_TYPE;
 	desc.qw1 = 0;
 	desc.qw2 = 0;
@@ -1592,30 +1583,6 @@ void qi_global_iec(struct intel_iommu *iommu)
 
 	/* should never fail */
 	qi_submit_sync(iommu, &desc, 1, 0);
-}
-
-int qi_flush_iec(struct intel_iommu *iommu, int index, int mask)
-{
-	struct qi_desc desc;
-
-#ifndef __PKVM_HYP__
-	if (pkvm_enabled()) {
-		int ret = pkvm_iec_flush(iommu, false, index, mask);
-
-		if (ret)
-			pr_warn("%s: iommu%d: pkvm_iec_flush failed!\n",
-				__func__, iommu->seq_id);
-		return ret;
-	}
-#endif
-
-	desc.qw0 = QI_IEC_IIDEX(index) | QI_IEC_TYPE | QI_IEC_IM(mask)
-		   | QI_IEC_SELECTIVE;
-	desc.qw1 = 0;
-	desc.qw2 = 0;
-	desc.qw3 = 0;
-
-	return qi_submit_sync(iommu, &desc, 1, 0);
 }
 
 void qi_flush_context(struct intel_iommu *iommu, u16 did, u16 sid, u8 fm,
@@ -1652,39 +1619,19 @@ void qi_flush_dev_iotlb(struct intel_iommu *iommu, u16 sid, u16 pfsid,
 	 * Software is recommended to not submit any Device-TLB invalidation
 	 * requests while address remapping hardware is disabled.
 	 */
-#ifndef __PKVM_HYP__
 	if (!(iommu->gcmd & DMA_GCMD_TE))
 		return;
-#else
-	/*
-	 * Translation is never disabled after enabling during initialization.
-	 * And this is not called before IOMMU is initialized in pKVM.
-	 * If this is called with translation disabled, it means a bug in pKVM!
-	 */
-	BUG_ON(!(iommu->vgsts & DMA_GSTS_TES));
-#endif
 
 	qi_desc_dev_iotlb(sid, pfsid, qdep, addr, mask, &desc);
 	qi_submit_sync(iommu, &desc, 1, 0);
 }
 
-/* PASID-based IOTLB invalidation */
-void qi_flush_piotlb(struct intel_iommu *iommu, u16 did, u32 pasid, u64 addr,
-		     unsigned long npages, bool ih)
+/* PASID-selective IOTLB invalidation */
+void qi_flush_piotlb_all(struct intel_iommu *iommu, u16 did, u32 pasid)
 {
-	struct qi_desc desc = {.qw2 = 0, .qw3 = 0};
+	struct qi_desc desc = {};
 
-	/*
-	 * npages == -1 means a PASID-selective invalidation, otherwise,
-	 * a positive value for Page-selective-within-PASID invalidation.
-	 * 0 is not a valid input.
-	 */
-	if (WARN_ON(!npages)) {
-		pr_err("Invalid input npages = %ld\n", npages);
-		return;
-	}
-
-	qi_desc_piotlb(did, pasid, addr, npages, ih, &desc);
+	qi_desc_piotlb_all(did, pasid, &desc);
 	qi_submit_sync(iommu, &desc, 1, 0);
 }
 
@@ -1700,17 +1647,8 @@ void qi_flush_dev_iotlb_pasid(struct intel_iommu *iommu, u16 sid, u16 pfsid,
 	 * Software is recommended to not submit any Device-TLB invalidation
 	 * requests while address remapping hardware is disabled.
 	 */
-#ifndef __PKVM_HYP__
 	if (!(iommu->gcmd & DMA_GCMD_TE))
 		return;
-#else
-	/*
-	 * Translation is never disabled after enabling during initialization.
-	 * And this is not called before IOMMU is initialized in pKVM.
-	 * If this is called with translation disabled, it means a bug in pKVM!
-	 */
-	BUG_ON(!(iommu->vgsts & DMA_GSTS_TES));
-#endif
 
 	qi_desc_dev_iotlb_pasid(sid, pfsid, pasid,
 				qdep, addr, size_order,
@@ -1728,7 +1666,6 @@ void qi_flush_pasid_cache(struct intel_iommu *iommu, u16 did,
 	qi_submit_sync(iommu, &desc, 1, 0);
 }
 
-#ifndef __PKVM_HYP__
 /*
  * Disable Queued Invalidation interface.
  */
@@ -1743,22 +1680,22 @@ void dmar_disable_qi(struct intel_iommu *iommu)
 
 	raw_spin_lock_irqsave(&iommu->register_lock, flags);
 
-	sts =  dmar_readl(iommu, DMAR_GSTS_REG);
+	sts =  readl(iommu->reg + DMAR_GSTS_REG);
 	if (!(sts & DMA_GSTS_QIES))
 		goto end;
 
 	/*
 	 * Give a chance to HW to complete the pending invalidation requests.
 	 */
-	while ((dmar_readl(iommu, DMAR_IQT_REG) !=
-		dmar_readl(iommu, DMAR_IQH_REG)) &&
+	while ((readl(iommu->reg + DMAR_IQT_REG) !=
+		readl(iommu->reg + DMAR_IQH_REG)) &&
 		(DMAR_OPERATION_TIMEOUT > (get_cycles() - start_time)))
 		cpu_relax();
 
 	iommu->gcmd &= ~DMA_GCMD_QIE;
-	dmar_writel(iommu, DMAR_GCMD_REG, iommu->gcmd);
+	writel(iommu->gcmd, iommu->reg + DMAR_GCMD_REG);
 
-	IOMMU_WAIT_OP(iommu, DMAR_GSTS_REG, dmar_readl,
+	IOMMU_WAIT_OP(iommu, DMAR_GSTS_REG, readl,
 		      !(sts & DMA_GSTS_QIES), sts);
 end:
 	raw_spin_unlock_irqrestore(&iommu->register_lock, flags);
@@ -1787,15 +1724,15 @@ static void __dmar_enable_qi(struct intel_iommu *iommu)
 	raw_spin_lock_irqsave(&iommu->register_lock, flags);
 
 	/* write zero to the tail reg */
-	dmar_writel(iommu, DMAR_IQT_REG, 0);
+	writel(0, iommu->reg + DMAR_IQT_REG);
 
-	dmar_writeq(iommu, DMAR_IQA_REG, val);
+	writeq(val, iommu->reg + DMAR_IQA_REG);
 
 	iommu->gcmd |= DMA_GCMD_QIE;
-	dmar_writel(iommu, DMAR_GCMD_REG, iommu->gcmd);
+	writel(iommu->gcmd, iommu->reg + DMAR_GCMD_REG);
 
 	/* Make sure hardware complete it */
-	IOMMU_WAIT_OP(iommu, DMAR_GSTS_REG, dmar_readl, (sts & DMA_GSTS_QIES), sts);
+	IOMMU_WAIT_OP(iommu, DMAR_GSTS_REG, readl, (sts & DMA_GSTS_QIES), sts);
 
 	raw_spin_unlock_irqrestore(&iommu->register_lock, flags);
 }
@@ -1819,7 +1756,7 @@ int dmar_enable_qi(struct intel_iommu *iommu)
 	if (iommu->qi)
 		return 0;
 
-	iommu->qi = kzalloc(sizeof(*qi), GFP_ATOMIC);
+	iommu->qi = kmalloc_obj(*qi, GFP_ATOMIC);
 	if (!iommu->qi)
 		return -ENOMEM;
 
@@ -1839,6 +1776,14 @@ int dmar_enable_qi(struct intel_iommu *iommu)
 	}
 
 	qi->desc = desc;
+
+	qi->desc_status = kzalloc_objs(int, QI_LENGTH, GFP_ATOMIC);
+	if (!qi->desc_status) {
+		iommu_free_pages(qi->desc);
+		kfree(qi);
+		iommu->qi = NULL;
+		return -ENOMEM;
+	}
 
 	raw_spin_lock_init(&qi->q_lock);
 
@@ -1982,9 +1927,9 @@ void dmar_msi_unmask(struct irq_data *data)
 
 	/* unmask it */
 	raw_spin_lock_irqsave(&iommu->register_lock, flag);
-	dmar_writel(iommu, reg, 0);
+	writel(0, iommu->reg + reg);
 	/* Read a reg to force flush the post write */
-	dmar_readl(iommu, reg);
+	readl(iommu->reg + reg);
 	raw_spin_unlock_irqrestore(&iommu->register_lock, flag);
 }
 
@@ -1996,9 +1941,9 @@ void dmar_msi_mask(struct irq_data *data)
 
 	/* mask it */
 	raw_spin_lock_irqsave(&iommu->register_lock, flag);
-	dmar_writel(iommu, reg, DMA_FECTL_IM);
+	writel(DMA_FECTL_IM, iommu->reg + reg);
 	/* Read a reg to force flush the post write */
-	dmar_readl(iommu, reg);
+	readl(iommu->reg + reg);
 	raw_spin_unlock_irqrestore(&iommu->register_lock, flag);
 }
 
@@ -2009,14 +1954,9 @@ void dmar_msi_write(int irq, struct msi_msg *msg)
 	unsigned long flag;
 
 	raw_spin_lock_irqsave(&iommu->register_lock, flag);
-	if (pkvm_enabled()) {
-		pkvm_write_iommu_msi(iommu, reg, msg->data,
-				     msg->address_lo, msg->address_hi);
-	} else {
-		dmar_writel(iommu, reg + 4, msg->data);
-		dmar_writel(iommu, reg + 8, msg->address_lo);
-		dmar_writel(iommu, reg + 12, msg->address_hi);
-	}
+	writel(msg->data, iommu->reg + reg + 4);
+	writel(msg->address_lo, iommu->reg + reg + 8);
+	writel(msg->address_hi, iommu->reg + reg + 12);
 	raw_spin_unlock_irqrestore(&iommu->register_lock, flag);
 }
 
@@ -2030,7 +1970,8 @@ static int dmar_fault_do_one(struct intel_iommu *iommu, int type,
 	reason = dmar_get_fault_reason(fault_reason, &fault_type);
 
 	if (fault_type == INTR_REMAP) {
-		pr_err("[INTR-REMAP] Request device [%02x:%02x.%d] fault index 0x%llx [fault reason 0x%02x] %s\n",
+		pr_err("[INTR-REMAP] Request device [%04x:%02x:%02x.%d] fault index 0x%llx [fault reason 0x%02x] %s\n",
+		       iommu->segment,
 		       source_id >> 8, PCI_SLOT(source_id & 0xFF),
 		       PCI_FUNC(source_id & 0xFF), addr >> 48,
 		       fault_reason, reason);
@@ -2039,14 +1980,16 @@ static int dmar_fault_do_one(struct intel_iommu *iommu, int type,
 	}
 
 	if (pasid == IOMMU_PASID_INVALID)
-		pr_err("[%s NO_PASID] Request device [%02x:%02x.%d] fault addr 0x%llx [fault reason 0x%02x] %s\n",
+		pr_err("[%s NO_PASID] Request device [%04x:%02x:%02x.%d] fault addr 0x%llx [fault reason 0x%02x] %s\n",
 		       type ? "DMA Read" : "DMA Write",
+		       iommu->segment,
 		       source_id >> 8, PCI_SLOT(source_id & 0xFF),
 		       PCI_FUNC(source_id & 0xFF), addr,
 		       fault_reason, reason);
 	else
-		pr_err("[%s PASID 0x%x] Request device [%02x:%02x.%d] fault addr 0x%llx [fault reason 0x%02x] %s\n",
+		pr_err("[%s PASID 0x%x] Request device [%04x:%02x:%02x.%d] fault addr 0x%llx [fault reason 0x%02x] %s\n",
 		       type ? "DMA Read" : "DMA Write", pasid,
+		       iommu->segment,
 		       source_id >> 8, PCI_SLOT(source_id & 0xFF),
 		       PCI_FUNC(source_id & 0xFF), addr,
 		       fault_reason, reason);
@@ -2068,7 +2011,7 @@ irqreturn_t dmar_fault(int irq, void *dev_id)
 				      DEFAULT_RATELIMIT_BURST);
 
 	raw_spin_lock_irqsave(&iommu->register_lock, flag);
-	fault_status = dmar_readl(iommu, DMAR_FSTS_REG);
+	fault_status = readl(iommu->reg + DMAR_FSTS_REG);
 	if (fault_status && __ratelimit(&rs))
 		pr_err("DRHD: handling fault status reg %x\n", fault_status);
 
@@ -2090,7 +2033,7 @@ irqreturn_t dmar_fault(int irq, void *dev_id)
 		bool pasid_present;
 
 		/* highest 32 bits */
-		data = dmar_readl(iommu, reg +
+		data = readl(iommu->reg + reg +
 				fault_index * PRIMARY_FAULT_REG_LEN + 12);
 		if (!(data & DMA_FRCD_F))
 			break;
@@ -2100,19 +2043,19 @@ irqreturn_t dmar_fault(int irq, void *dev_id)
 			type = dma_frcd_type(data);
 
 			pasid = dma_frcd_pasid_value(data);
-			data = dmar_readl(iommu, reg +
+			data = readl(iommu->reg + reg +
 				     fault_index * PRIMARY_FAULT_REG_LEN + 8);
 			source_id = dma_frcd_source_id(data);
 
 			pasid_present = dma_frcd_pasid_present(data);
-			guest_addr = dmar_readq(iommu, reg +
-					fault_index * PRIMARY_FAULT_REG_LEN);
+			guest_addr = readq(iommu->reg + reg +
+					   fault_index * PRIMARY_FAULT_REG_LEN);
 			guest_addr = dma_frcd_page_addr(guest_addr);
 		}
 
 		/* clear the fault */
-		dmar_writel(iommu, reg +
-			fault_index * PRIMARY_FAULT_REG_LEN + 12, DMA_FRCD_F);
+		writel(DMA_FRCD_F, iommu->reg + reg +
+			fault_index * PRIMARY_FAULT_REG_LEN + 12);
 
 		raw_spin_unlock_irqrestore(&iommu->register_lock, flag);
 
@@ -2128,8 +2071,8 @@ irqreturn_t dmar_fault(int irq, void *dev_id)
 		raw_spin_lock_irqsave(&iommu->register_lock, flag);
 	}
 
-	dmar_writel(iommu, DMAR_FSTS_REG,
-		DMA_FSTS_PFO | DMA_FSTS_PPF | DMA_FSTS_PRO);
+	writel(DMA_FSTS_PFO | DMA_FSTS_PPF | DMA_FSTS_PRO,
+	       iommu->reg + DMAR_FSTS_REG);
 
 unlock_exit:
 	raw_spin_unlock_irqrestore(&iommu->register_lock, flag);
@@ -2188,8 +2131,8 @@ int enable_drhd_fault_handling(unsigned int cpu)
 		 * Clear any previous faults.
 		 */
 		dmar_fault(iommu->irq, iommu);
-		fault_status = dmar_readl(iommu, DMAR_FSTS_REG);
-		dmar_writel(iommu, DMAR_FSTS_REG, fault_status);
+		fault_status = readl(iommu->reg + DMAR_FSTS_REG);
+		writel(fault_status, iommu->reg + DMAR_FSTS_REG);
 	}
 
 	return 0;
@@ -2466,11 +2409,6 @@ static int dmar_device_hotplug(acpi_handle handle, bool insert)
 	if (!dmar_in_use())
 		return 0;
 
-	if (pkvm_enabled()) {
-		pr_warn("DMAR hotplug not supported with pKVM!\n");
-		return -EOPNOTSUPP;
-	}
-
 	if (dmar_detect_dsm(handle, DMAR_DSM_FUNC_DRHD)) {
 		tmp = handle;
 	} else {
@@ -2530,4 +2468,3 @@ bool dmar_platform_optin(void)
 	return ret;
 }
 EXPORT_SYMBOL_GPL(dmar_platform_optin);
-#endif /* !__PKVM_HYP__ */

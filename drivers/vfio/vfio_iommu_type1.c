@@ -36,7 +36,6 @@
 #include <linux/uaccess.h>
 #include <linux/vfio.h>
 #include <linux/workqueue.h>
-#include <linux/notifier.h>
 #include <linux/mm_inline.h>
 #include <linux/overflow.h>
 #include "vfio.h"
@@ -388,7 +387,7 @@ static int vfio_add_to_pfn_list(struct vfio_dma *dma, dma_addr_t iova,
 {
 	struct vfio_pfn *vpfn;
 
-	vpfn = kzalloc(sizeof(*vpfn), GFP_KERNEL);
+	vpfn = kzalloc_obj(*vpfn);
 	if (!vpfn)
 		return -ENOMEM;
 
@@ -1097,7 +1096,7 @@ static size_t unmap_unpin_fast(struct vfio_domain *domain,
 			       struct iommu_iotlb_gather *iotlb_gather)
 {
 	size_t unmapped = 0;
-	struct vfio_regions *entry = kzalloc(sizeof(*entry), GFP_KERNEL);
+	struct vfio_regions *entry = kzalloc_obj(*entry);
 
 	if (entry) {
 		unmapped = iommu_unmap_fast(domain->domain, iova, len,
@@ -1753,7 +1752,7 @@ static int vfio_dma_do_map(struct vfio_iommu *iommu,
 		goto out_unlock;
 	}
 
-	dma = kzalloc(sizeof(*dma), GFP_KERNEL);
+	dma = kzalloc_obj(*dma);
 	if (!dma) {
 		ret = -ENOMEM;
 		goto out_unlock;
@@ -2017,7 +2016,7 @@ static int vfio_iommu_iova_insert(struct list_head *head,
 {
 	struct vfio_iova *region;
 
-	region = kmalloc(sizeof(*region), GFP_KERNEL);
+	region = kmalloc_obj(*region);
 	if (!region)
 		return -ENOMEM;
 
@@ -2234,19 +2233,6 @@ static int vfio_iommu_domain_alloc(struct device *dev, void *data)
 	return 1; /* Don't iterate */
 }
 
-
-static int vfio_iommu_verify_coherence(struct device *dev, void *data)
-{
-	int *ret = data;
-
-	if (!device_iommu_capable(dev, IOMMU_CAP_CACHE_COHERENCY)) {
-		*ret = -EINVAL;
-		return 1;
-	}
-
-	return 0;
-}
-
 static int vfio_iommu_type1_attach_group(void *iommu_data,
 		struct iommu_group *iommu_group, enum vfio_group_type type)
 {
@@ -2266,21 +2252,13 @@ static int vfio_iommu_type1_attach_group(void *iommu_data,
 	if (iommu->vaddr_invalid_count)
 		goto out_unlock;
 
-	if (type == VFIO_IOMMU) {
-		ret = 0;
-		iommu_group_for_each_dev(iommu_group, &ret,
-					 vfio_iommu_verify_coherence);
-		if (ret)
-			goto out_unlock;
-	}
-
 	/* Check for duplicates */
 	ret = -EINVAL;
 	if (vfio_iommu_find_iommu_group(iommu, iommu_group))
 		goto out_unlock;
 
 	ret = -ENOMEM;
-	group = kzalloc(sizeof(*group), GFP_KERNEL);
+	group = kzalloc_obj(*group);
 	if (!group)
 		goto out_unlock;
 	group->iommu_group = iommu_group;
@@ -2299,7 +2277,7 @@ static int vfio_iommu_type1_attach_group(void *iommu_data,
 	}
 
 	ret = -ENOMEM;
-	domain = kzalloc(sizeof(*domain), GFP_KERNEL);
+	domain = kzalloc_obj(*domain);
 	if (!domain)
 		goto out_free_group;
 
@@ -2646,7 +2624,7 @@ static void *vfio_iommu_type1_open(unsigned long arg)
 {
 	struct vfio_iommu *iommu;
 
-	iommu = kzalloc(sizeof(*iommu), GFP_KERNEL);
+	iommu = kzalloc_obj(*iommu);
 	if (!iommu)
 		return ERR_PTR(-ENOMEM);
 

@@ -6,35 +6,33 @@
 #include "arm-smmu-v3-lib-hyp.h"
 #include "arm-smmu-v3-module.h"
 
-/* Transfer ownership of memory */
-int smmu_take_pages(u64 phys, size_t size)
+static u32 timer_freq;
+
+u64 hyp_clock_ns(void)
 {
-	WARN_ON(!PAGE_ALIGNED(phys) || !PAGE_ALIGNED(size));
-	return __pkvm_host_donate_hyp(phys >> PAGE_SHIFT, size >> PAGE_SHIFT);
+	return mul_u64_u32_div(__arch_counter_get_cntvct(), NSEC_PER_SEC, timer_freq);
 }
 
-void smmu_reclaim_pages(u64 phys, size_t size)
+int smmu_init_clock(void)
 {
-	WARN_ON(!PAGE_ALIGNED(phys) || !PAGE_ALIGNED(size));
-	WARN_ON(__pkvm_hyp_donate_host(phys >> PAGE_SHIFT, size >> PAGE_SHIFT));
+	timer_freq = read_sysreg(cntfrq_el0);
+	if (!timer_freq || timer_freq > NSEC_PER_SEC)
+		return -EINVAL;
+
+	return 0;
 }
 
 int smmu_add_cmd(struct hyp_arm_smmu_v3_device *smmu,
-		 struct arm_smmu_cmdq_ent *ent)
+		 struct arm_smmu_cmd *cmd)
 {
 	int ret;
-	u64 cmd[CMDQ_ENT_DWORDS];
 
 	ret = smmu_wait(smmu->features & ARM_SMMU_FEAT_SEV,
-					!smmu_cmdq_full(&smmu->cmdq));
+			!smmu_cmdq_full(&smmu->cmdq));
 	if (ret)
 		return ret;
 
-	ret = arm_smmu_cmdq_build_cmd(cmd, ent);
-	if (ret)
-		return ret;
-
-	smmu_add_cmd_raw(smmu, cmd);
+	smmu_add_cmd_raw(smmu, cmd->data);
 	writel(smmu->cmdq.llq.prod, smmu->cmdq.prod_reg);
 	return 0;
 }
@@ -42,22 +40,12 @@ int smmu_add_cmd(struct hyp_arm_smmu_v3_device *smmu,
 int smmu_sync_cmd(struct hyp_arm_smmu_v3_device *smmu)
 {
 	int ret;
-	struct arm_smmu_cmdq_ent cmd = {
-		.opcode = CMDQ_OP_CMD_SYNC,
-	};
+	struct arm_smmu_cmd cmd;
 
+	cmd = arm_smmu_make_cmd_sync(CMDQ_SYNC_0_CS_SEV, 0);
 	ret = smmu_add_cmd(smmu, &cmd);
 	if (ret)
 		return ret;
 
-	return smmu_wait(smmu->features & ARM_SMMU_FEAT_SEV,
-			 smmu_cmdq_empty(&smmu->cmdq));
-}
-
-bool smmu_cmdq_has_space(struct arm_smmu_queue *cmdq, u32 n)
-{
-	struct arm_smmu_ll_queue *llq = &cmdq->llq;
-
-	WRITE_ONCE(llq->cons, readl_relaxed(cmdq->cons_reg));
-	return queue_has_space(llq, n);
+	return smmu_wait(false, smmu_cmdq_empty(&smmu->cmdq));
 }

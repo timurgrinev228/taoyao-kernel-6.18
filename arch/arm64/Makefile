@@ -40,15 +40,18 @@ CC_FLAGS_FPU	:= -ffreestanding
 CC_FLAGS_FPU	+= -isystem $(shell $(CC) -print-file-name=include)
 CC_FLAGS_NO_FPU	:= -mgeneral-regs-only
 
-KBUILD_CFLAGS	+= -march=armv8.2-a+rcpc -mtune=cortex-a78 $(CC_FLAGS_NO_FPU) \
+KBUILD_CFLAGS	+= $(CC_FLAGS_NO_FPU) \
 		   $(compat_vdso) $(cc_has_k_constraint)
 KBUILD_CFLAGS	+= $(call cc-disable-warning, psabi)
 KBUILD_AFLAGS	+= $(compat_vdso)
 
+# Enable all code shared to s390
+KBUILD_CPPFLAGS	+= -DARM64_S390_COMMON=1
+
 ifeq ($(call rustc-min-version, 108500),y)
-KBUILD_RUSTFLAGS += --target=aarch64-unknown-none-softfloat -Ctarget-feature="+v8.2a,+lse,+rcpc,-fp-armv8,-neon"
+KBUILD_RUSTFLAGS += --target=aarch64-unknown-none-softfloat
 else
-KBUILD_RUSTFLAGS += --target=aarch64-unknown-none -Ctarget-feature="+v8.2a,+lse,+rcpc,-fp-armv8,-neon"
+KBUILD_RUSTFLAGS += --target=aarch64-unknown-none -Ctarget-feature="-neon"
 endif
 
 KBUILD_CFLAGS	+= $(call cc-option,-mabi=lp64)
@@ -63,13 +66,16 @@ else
 KBUILD_CFLAGS	+= -fasynchronous-unwind-tables
 KBUILD_AFLAGS	+= -fasynchronous-unwind-tables
 KBUILD_RUSTFLAGS += -Cforce-unwind-tables=y -Zuse-sync-unwind=n
+# Work around rustc bug on compilers without
+# https://github.com/rust-lang/rust/pull/156973.
+KBUILD_RUSTFLAGS += $(if $(call rustc-min-version,109800),,-Zllvm_module_flag=uwtable:u32:2:max)
 endif
 
 ifeq ($(CONFIG_STACKPROTECTOR_PER_TASK),y)
 prepare: stack_protector_prepare
 stack_protector_prepare: prepare0
 	$(eval KBUILD_CFLAGS += -mstack-protector-guard=sysreg		  \
-				-mstack-protector-guard-reg=tpidrro_el0	  \
+				-mstack-protector-guard-reg=sp_el0	  \
 				-mstack-protector-guard-offset=$(shell	  \
 			awk '{if ($$2 == "TSK_STACK_CANARY") print $$3;}' \
 				$(objtree)/include/generated/asm-offsets.h))

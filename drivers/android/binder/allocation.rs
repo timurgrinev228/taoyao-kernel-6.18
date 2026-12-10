@@ -9,7 +9,11 @@ use kernel::{
     bindings,
     fs::file::{File, FileDescriptorReservation},
     prelude::*,
-    sync::{aref::ARef, Arc},
+    sync::{
+        aref::ARef,
+        atomic::{atomic_load, Relaxed},
+        Arc,
+    },
     transmute::{AsBytes, FromBytes},
     uaccess::UserSliceReader,
     uapi,
@@ -181,6 +185,13 @@ impl Allocation {
         buffer_offset: usize,
         close_on_free: bool,
     ) -> Result {
+        // SAFETY: `file` is valid and any concurrent `f_op` writes are atomic.
+        let f_op = unsafe { atomic_load(&raw mut (*file.as_ptr()).f_op, Relaxed) };
+        if core::ptr::eq(f_op, &crate::rust_binder_fops.0) {
+            // Binder FD transfers are not allowed.
+            return Err(EINVAL);
+        }
+
         self.get_or_init_info().file_list.files_to_translate.push(
             FileEntry {
                 file,
@@ -250,8 +261,6 @@ impl Drop for Allocation {
             return;
         }
 
-        crate::trace::trace_transaction_failed_buffer_release(self.debug_id);
-
         if let Some(mut info) = self.allocation_info.take() {
             if let Some(oneway_node) = info.oneway_node.as_ref() {
                 oneway_node.pending_oneway_finished();
@@ -263,7 +272,7 @@ impl Drop for Allocation {
                 let view = AllocationView::new(self, offsets.start);
                 for i in offsets.step_by(size_of::<u64>()) {
                     if view.cleanup_object(i).is_err() {
-                        pr_warn_ratelimited!("Error cleaning up object at offset {}\n", i)
+                        pr_warn!("Error cleaning up object at offset {}\n", i)
                     }
                 }
             }
@@ -288,7 +297,7 @@ impl Drop for Allocation {
 
             if info.clear_on_free {
                 if let Err(e) = self.fill_zero() {
-                    pr_warn_ratelimited!("Failed to clear data on free: {:?}\n", e);
+                    pr_warn!("Failed to clear data on free: {:?}", e);
                 }
             }
         }
@@ -386,8 +395,8 @@ impl<'a> AllocationView<'a> {
                 BINDER_TYPE_WEAK_BINDER
             };
             newobj.flags = obj.flags;
-            newobj.__bindgen_anon_1.binder = ptr as _;
-            newobj.cookie = cookie as _;
+            newobj.__bindgen_anon_1.binder = ptr as uapi::binder_uintptr_t;
+            newobj.cookie = cookie as uapi::binder_uintptr_t;
             self.write(offset, &newobj)?;
             // Increment the user ref count on the node. It will be decremented as part of the
             // destruction of the buffer, when we see a binder or weak-binder object.
@@ -417,8 +426,6 @@ impl<'a> AllocationView<'a> {
                 return Err(EINVAL);
             }
         }
-
-        crate::trace::trace_transaction_node_send(self.alloc.debug_id, &node, obj, &newobj);
 
         Ok(())
     }

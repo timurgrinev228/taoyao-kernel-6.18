@@ -19,10 +19,6 @@
 #include <linux/rwsem.h>
 #include <linux/zsmalloc.h>
 
-#if IS_ENABLED(CONFIG_ZRAM_ANDROID_IOCTL)
-#include <linux/xarray.h>
-#endif
-
 #include "zcomp.h"
 
 #define SECTORS_PER_PAGE_SHIFT	(PAGE_SHIFT - SECTOR_SHIFT)
@@ -92,7 +88,6 @@ struct zram_table_entry {
 #endif
 		} attr;
 	};
-	struct lockdep_map dep_map;
 };
 
 struct zram_stats {
@@ -125,12 +120,14 @@ struct zram_stats {
 
 struct zram {
 	struct zram_table_entry *table;
+	struct lockdep_map table_lock_map;
+	struct lock_class_key table_lock_key;
 	struct zs_pool *mem_pool;
 	struct zcomp *comps[ZRAM_MAX_COMPS];
 	struct zcomp_params params[ZRAM_MAX_COMPS];
 	struct gendisk *disk;
-	/* Prevent concurrent execution of device init */
-	struct rw_semaphore init_lock;
+	/* Locks the device either in exclusive or in shared mode */
+	struct rw_semaphore dev_lock;
 	/*
 	 * the number of pages zram can consume for storing compressed data
 	 */
@@ -143,7 +140,6 @@ struct zram {
 	 */
 	u64 disksize;	/* bytes */
 	const char *comp_algs[ZRAM_MAX_COMPS];
-	s8 num_active_comps;
 	/*
 	 * zram is claimed so open request will be failed
 	 */
@@ -158,13 +154,9 @@ struct zram {
 	unsigned long *bitmap;
 	unsigned long nr_pages;
 #endif
-#if IS_ENABLED(CONFIG_ZRAM_ANDROID_IOCTL)
-	struct xarray prefetch_cache;
-#endif
 #ifdef CONFIG_ZRAM_MEMORY_TRACKING
 	struct dentry *debugfs_dir;
 #endif
-	atomic_t pp_in_progress;
 };
 
 bool init_done(struct zram *zram);
@@ -184,6 +176,9 @@ struct zram_pp_ctl {
 
 struct zram_pp_ctl *init_pp_ctl(void);
 void release_pp_ctl(struct zram *zram, struct zram_pp_ctl *ctl);
+void scan_slots_for_writeback(struct zram *zram, u32 mode,
+			      unsigned long lo, unsigned long hi,
+			      struct zram_pp_ctl *ctl);
 #endif
 
 #ifdef CONFIG_ZRAM_WRITEBACK
@@ -201,49 +196,8 @@ struct zram_wb_ctl {
 
 struct zram_wb_ctl *init_wb_ctl(struct zram *zram);
 void release_wb_ctl(struct zram_wb_ctl *wb_ctl);
-int scan_slots_for_writeback(struct zram *zram, u32 mode,
-			     unsigned long lo, unsigned long hi,
-			     struct zram_pp_ctl *ctl);
-int zram_writeback_slots(struct zram *zram,
-			 struct zram_pp_ctl *ctl,
+int zram_writeback_slots(struct zram *zram, struct zram_pp_ctl *ctl,
 			 struct zram_wb_ctl *wb_ctl);
-int scan_slot_for_prefetch(struct zram *zram, unsigned long index,
-			   struct zram_pp_ctl *ctl);
-int zram_prefetch_slots(struct zram *zram, struct zram_pp_ctl *ctl,
-			u64 *read_bytes);
-#endif
-
-#if IS_ENABLED(CONFIG_ZRAM_ANDROID_IOCTL)
-void zram_prefetch_cache_init(struct zram *zram);
-void zram_prefetch_cache_destroy(struct zram *zram);
-bool zram_prefetch_cache_exist(struct zram *zram, u32 index);
-int zram_prefetch_cache_store(struct zram *zram, u32 index,
-			      unsigned long blk_idx);
-int zram_prefetch_cache_reuse(struct zram *zram, u32 index);
-int zram_prefetch_cache_drop(struct zram *zram, u32 index);
-#else
-static inline void zram_prefetch_cache_init(struct zram *zram) {};
-static inline void zram_prefetch_cache_destroy(struct zram *zram) {};
-static inline bool zram_prefetch_cache_exist(struct zram *zram, u32 index)
-{
-	return false;
-}
-
-static inline int zram_prefetch_cache_store(struct zram *zram, u32 index,
-					    unsigned long blk_idx)
-{
-	return 0; /* unsupported */
-}
-
-static inline int zram_prefetch_cache_reuse(struct zram *zram, u32 index)
-{
-	return -EOPNOTSUPP;
-}
-
-static inline int zram_prefetch_cache_drop(struct zram *zram, u32 index)
-{
-	return -EOPNOTSUPP;
-}
 #endif
 
 #endif

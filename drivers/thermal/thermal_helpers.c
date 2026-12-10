@@ -163,11 +163,10 @@ static int thermal_cdev_set_cur_state(struct thermal_cooling_device *cdev, int s
 	return 0;
 }
 
-int __thermal_cdev_update(struct thermal_cooling_device *cdev)
+void __thermal_cdev_update(struct thermal_cooling_device *cdev)
 {
 	struct thermal_instance *instance;
-	unsigned long target = cdev->sysfs_state;
-	int ret;
+	unsigned long target = 0;
 
 	/* Make sure cdev enters the deepest cooling state */
 	list_for_each_entry(instance, &cdev->thermal_instances, cdev_node) {
@@ -177,11 +176,10 @@ int __thermal_cdev_update(struct thermal_cooling_device *cdev)
 			target = instance->target;
 	}
 
-	ret = thermal_cdev_set_cur_state(cdev, target);
+	thermal_cdev_set_cur_state(cdev, target);
 
 	trace_cdev_update(cdev, target);
 	dev_dbg(&cdev->device, "set to state %lu\n", target);
-	return ret;
 }
 
 /**

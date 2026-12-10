@@ -30,24 +30,16 @@ struct pkvm_el2_module {
 	struct pkvm_module_section event_ids;
 	struct pkvm_module_section patchable_function_entries;
 	struct pkvm_module_section sections;
-	void *hyp_va;
-	struct hyp_event *hyp_events;
-	struct hyp_printk_fmt *hyp_printk_fmts;
-	unsigned int nr_hyp_events;
-	unsigned int nr_hyp_printk_fmts;
-	kvm_nvhe_reloc_t *relocs;
 	struct list_head node;
 	struct list_head ext_symbols;
+	void *hyp_va;
+	struct remote_event *hyp_events;
+	struct hyp_string_fmt *hyp_string_fmts;
+	unsigned int nr_hyp_events;
+	unsigned int nr_hyp_string_fmts;
+	kvm_nvhe_reloc_t *relocs;
 	unsigned int nr_relocs;
 	int (*init)(const struct pkvm_module_ops *ops);
-	ANDROID_KABI_RESERVE(1);
-	ANDROID_KABI_RESERVE(2);
-	ANDROID_KABI_RESERVE(3);
-	ANDROID_KABI_RESERVE(4);
-	ANDROID_KABI_RESERVE(5);
-	ANDROID_KABI_RESERVE(6);
-	ANDROID_KABI_RESERVE(7);
-	ANDROID_KABI_RESERVE(8);
 };
 
 void kvm_apply_hyp_module_relocations(struct pkvm_el2_module *mod,

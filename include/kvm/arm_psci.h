@@ -10,6 +10,8 @@
 #include <linux/kvm_host.h>
 #include <uapi/linux/psci.h>
 
+#include <asm/kvm_emulate.h>
+
 #define KVM_ARM_PSCI_0_1	PSCI_VERSION(0, 1)
 #define KVM_ARM_PSCI_0_2	PSCI_VERSION(0, 2)
 #define KVM_ARM_PSCI_1_0	PSCI_VERSION(1, 0)
@@ -57,13 +59,11 @@ static inline bool kvm_psci_valid_affinity(struct kvm_vcpu *vcpu,
 	return !(affinity & ~MPIDR_HWID_BITMASK);
 }
 
-
-#define AFFINITY_MASK(level)	~((0x1UL << ((level) * MPIDR_LEVEL_BITS)) - 1)
-
-static inline unsigned long psci_affinity_mask(unsigned long affinity_level)
+static inline unsigned long kvm_psci_affinity_mask(unsigned long affinity_level)
 {
 	if (affinity_level <= 3)
-		return MPIDR_HWID_BITMASK & AFFINITY_MASK(affinity_level);
+		return MPIDR_HWID_BITMASK &
+			~((0x1UL << (affinity_level * MPIDR_LEVEL_BITS)) - 1);
 
 	return 0;
 }

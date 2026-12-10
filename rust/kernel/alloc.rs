@@ -22,8 +22,12 @@ pub use self::kvec::Vec;
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct AllocError;
 
-use crate::error::{code::EINVAL, Result};
-use core::{alloc::Layout, ptr::NonNull};
+use crate::prelude::*;
+
+use core::{
+    alloc::Layout,
+    ptr::NonNull, //
+};
 
 /// Flags to be used when allocating memory.
 ///
@@ -35,7 +39,7 @@ pub struct Flags(u32);
 
 impl Flags {
     /// Get the raw representation of this flag.
-    pub fn as_raw(self) -> u32 {
+    pub(crate) fn as_raw(self) -> u32 {
         self.0
     }
 

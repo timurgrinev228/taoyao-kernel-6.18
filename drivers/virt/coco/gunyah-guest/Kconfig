@@ -1,7 +1,7 @@
 config GUNYAH_GUEST
 	bool "Gunyah protected guest driver"
 	depends on ARM64
-	select ARCH_HAS_MEM_RELINQUISH
+	select ARCH_HAS_VIRTIO_BALLOON_HYP_OPS
 	select GUNYAH_HYPERCALLS
 	help
 	  Protected guests running under the Gunyah hypervisor

@@ -5,27 +5,28 @@ optimize kernel builds, improving performance for specific architectures and ker
 
 ## Profile Availability
 
-kernel.afdo is an AArch64 kernel profile collected on kernel version 6.18.33 (
-SHA 7c083a341351db9ca54c7d972208de38a5a62488, build server ID ab/P145701339, ab/P145304628) using
-Pixel 11. It is updated regularly in
-[kernel.afdo](https://android.googlesource.com/kernel/common/+/refs/heads/android17-6.18/gki/aarch64/afdo/).
+The AutoFDO profile (kernel.afdo) for vmlinux is updated regularly for the following kernel
+branches:
+
+* [android15-6.6](https://android.googlesource.com/kernel/common/+/refs/heads/android15-6.6/android/gki/aarch64/afdo)
+* [android16-6.12](https://android.googlesource.com/kernel/common/+/refs/heads/android16-6.12/gki/aarch64/afdo/)
 
 
 ## Performance improvements
 
-The metrics below reflect the latest benchmark evaluations gathered using the 6.18.33 profile
-(boot time and cold app launch time tested on Pixel 11; binder benchmarks tested on Pixel 8). While
-a successful profile is defined by positive improvements across most benchmarks, results may
-fluctuate between updates. These variances can be driven by kernel and userspace code changes, the
-sampled nature of AutoFDO profiles, testing hardware differences, and inherent benchmark noise.
+When applying these AutoFDO profiles to the android15-6.6 and android16-6.12 kernels, we observed
+the following performance improvements during testing on a Pixel 6 device.
 
-| Benchmark            | Improvement |
-| -------------------- | ----------- |
-| Boot time            | 1.1%        |
-| Cold App launch time | 4.1%        |
-| Binder-rpc           | 21.3%       |
-| Binder-addints       | 18.6%       |
-| Hwbinder             | 15.1%       |
+
+| Benchmark             | Improvement |
+| --------------------- | ----------- |
+| Boot time             | 2-3%        |
+| Cold App launch time  | 3-4%        |
+| Binder-rpc            | 8-9%        |
+| Binder-addints        | 12-25%      |
+| Hwbinder              | 12-18%      |
+| Bionic (syscall_mmap) | 6%          |
+
 
 ## Steps to reproduce the profile
 

@@ -11,7 +11,6 @@
 #include <linux/stddef.h>
 #include <linux/types.h>
 #include <linux/uidgid.h>
-#include <linux/android_vendor.h>
 #include <uapi/linux/android/binderfs.h>
 #include "binder_alloc.h"
 #include "dbitmap.h"
@@ -97,14 +96,12 @@ static inline struct dentry *binderfs_create_file(struct dentry *dir,
 #endif
 
 #ifdef CONFIG_ANDROID_BINDERFS
-int __init init_binderfs(void);
-void unload_binderfs(void);
+extern int __init init_binderfs(void);
 #else
 static inline int __init init_binderfs(void)
 {
 	return 0;
 }
-static inline void unload_binderfs(void) { }
 #endif
 
 struct binder_debugfs_entry {
@@ -163,8 +160,6 @@ struct binder_work {
 		BINDER_WORK_FROZEN_BINDER,
 		BINDER_WORK_CLEAR_FREEZE_NOTIFICATION,
 	} type;
-
-	ANDROID_OEM_DATA(1);
 };
 
 struct binder_error {
@@ -481,7 +476,6 @@ struct binder_proc {
 	spinlock_t outer_lock;
 	struct dentry *binderfs_entry;
 	bool oneway_spam_detection_enabled;
-	ANDROID_OEM_DATA(1);
 };
 
 /**
@@ -550,7 +544,6 @@ struct binder_thread {
 	spinlock_t prio_lock;
 	struct binder_priority prio_next;
 	enum binder_prio_state prio_state;
-	ANDROID_OEM_DATA(1);
 };
 
 /**
@@ -603,8 +596,6 @@ struct binder_transaction {
 	 * during thread teardown
 	 */
 	spinlock_t lock;
-	ANDROID_VENDOR_DATA(1);
-	ANDROID_OEM_DATA(1);
 };
 
 /**

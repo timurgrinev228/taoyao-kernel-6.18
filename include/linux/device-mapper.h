@@ -14,7 +14,6 @@
 #include <linux/dm-ioctl.h>
 #include <linux/math64.h>
 #include <linux/ratelimit.h>
-#include <linux/android_kabi.h>
 
 struct dm_dev;
 struct dm_target;
@@ -224,9 +223,6 @@ struct target_type {
 	dm_dax_zero_page_range_fn dax_zero_page_range;
 	dm_dax_recovery_write_fn dax_recovery_write;
 
-	ANDROID_KABI_RESERVE(1);
-	ANDROID_KABI_RESERVE(2);
-
 	/* For internal device-mapper use. */
 	struct list_head list;
 };
@@ -432,8 +428,6 @@ struct dm_target {
 	 * in the map method.
 	 */
 	bool mempool_needs_integrity:1;
-	ANDROID_KABI_RESERVE(1);
-	ANDROID_KABI_RESERVE(2);
 };
 
 void *dm_per_bio_data(struct bio *bio, size_t data_size);
@@ -544,11 +538,17 @@ void dm_submit_bio_remap(struct bio *clone, struct bio *tgt_clone);
 #ifdef CONFIG_BLK_DEV_ZONED
 struct dm_report_zones_args {
 	struct dm_target *tgt;
+	struct gendisk *disk;
 	sector_t next_sector;
 
-	void *orig_data;
-	report_zones_cb orig_cb;
 	unsigned int zone_idx;
+
+	/* for block layer ->report_zones */
+	struct blk_report_zones_args *rep_args;
+
+	/* for internal users */
+	report_zones_cb cb;
+	void *data;
 
 	/* must be filled by ->report_zones before calling dm_report_zones_cb */
 	sector_t start;
@@ -753,6 +753,13 @@ static inline sector_t to_sector(unsigned long long n)
 static inline unsigned long to_bytes(sector_t n)
 {
 	return (n << SECTOR_SHIFT);
+}
+
+static inline void dm_stack_bs_limits(struct queue_limits *limits, unsigned int bs)
+{
+	limits->logical_block_size = max(limits->logical_block_size, bs);
+	limits->physical_block_size = max(limits->physical_block_size, bs);
+	limits->io_min = max(limits->io_min, bs);
 }
 
 #endif	/* _LINUX_DEVICE_MAPPER_H */

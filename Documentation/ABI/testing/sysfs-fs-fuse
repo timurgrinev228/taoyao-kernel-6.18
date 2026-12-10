@@ -24,4 +24,3 @@ Description:
 		change and therefore its value must be read from this file.
 
 		Contents is ASCII decimal representation of bpf_prog_type_fuse
-

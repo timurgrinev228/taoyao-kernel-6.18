@@ -113,7 +113,7 @@
  * ->read_folio() which may be less efficient.
  */
 
-#include <linux/blkdev.h>
+#include <linux/blk_plug.h>
 #include <linux/kernel.h>
 #include <linux/dax.h>
 #include <linux/gfp.h>
@@ -128,20 +128,13 @@
 #include <linux/blk-cgroup.h>
 #include <linux/fadvise.h>
 #include <linux/sched/mm.h>
-#include <trace/hooks/mm.h>
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/readahead.h>
 #undef CREATE_TRACE_POINTS
 #include <trace/hooks/mm.h>
 
-#undef CREATE_TRACE_POINTS
-#include <trace/hooks/mm.h>
-
 #include "internal.h"
-
-EXPORT_TRACEPOINT_SYMBOL_GPL(page_cache_sync_ra);
-EXPORT_TRACEPOINT_SYMBOL_GPL(page_cache_async_ra);
 
 /*
  * Initialise a struct file's readahead state.  Assumes that the caller has
@@ -164,6 +157,17 @@ gfp_t readahead_gfp_mask(struct address_space *x)
 }
 EXPORT_SYMBOL_GPL(readahead_gfp_mask);
 
+/**
+ * read_pages() - Start IO for a contiguous range of allocated folios in the
+ *                page cache.
+ * @rac: Readahead control.
+ *
+ * When read_pages() returns, it is guaranteed that all of the folios will have
+ * been processed or removed so that ``readahead_count(rac) == 0``. However,
+ * that does not imply that ``readahead_index(rac)`` will be updated to point
+ * to the end of the originally requested range because, for example, the
+ * filesystem may expand the range upwards.
+ */
 static void read_pages(struct readahead_control *rac)
 {
 	const struct address_space_operations *aops = rac->mapping->a_ops;
@@ -204,7 +208,7 @@ static struct folio *ractl_alloc_folio(struct readahead_control *ractl,
 {
 	struct folio *folio;
 
-	folio = filemap_alloc_folio(gfp_mask, order);
+	folio = filemap_alloc_folio(gfp_mask, order, NULL);
 	if (folio && ractl->dropbehind)
 		__folio_set_dropbehind(folio);
 
@@ -288,23 +292,14 @@ void page_cache_ra_unbounded(struct readahead_control *ractl,
 			 */
 			read_pages(ractl);
 			ractl->_index += min_nrpages;
-			i = ractl->_index + ractl->_nr_pages - index;
-#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
-			trace_android_vh_page_cache_ra_unbounded(mapping, folio,
-					&ractl->android_oem_data1);
-#endif
+			i = ractl->_index - index;
 			continue;
 		}
 
-		trace_android_vh_io_statistics(mapping, index + i, 1, true, false);
 		folio = ractl_alloc_folio(ractl, gfp_mask,
 					mapping_min_folio_order(mapping));
 		if (!folio)
 			break;
-
-		trace_android_vh_readahead_add_folio(folio, mapping);
-
-		trace_android_vh_page_cache_ra_mark(folio, mark, i);
 
 		ret = filemap_add_folio(mapping, folio, index + i, gfp_mask);
 		if (ret < 0) {
@@ -313,7 +308,7 @@ void page_cache_ra_unbounded(struct readahead_control *ractl,
 				break;
 			read_pages(ractl);
 			ractl->_index += min_nrpages;
-			i = ractl->_index + ractl->_nr_pages - index;
+			i = ractl->_index - index;
 			continue;
 		}
 		if (i == mark)
@@ -321,10 +316,6 @@ void page_cache_ra_unbounded(struct readahead_control *ractl,
 		ractl->_workingset |= folio_test_workingset(folio);
 		ractl->_nr_pages += min_nrpages;
 		i += min_nrpages;
-#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
-		trace_android_vh_page_cache_ra_unbounded(mapping, folio,
-				&ractl->android_oem_data1);
-#endif
 	}
 
 	/*
@@ -344,8 +335,7 @@ EXPORT_SYMBOL_GPL(page_cache_ra_unbounded);
  * We really don't want to intermingle reads and writes like that.
  */
 static void do_page_cache_ra(struct readahead_control *ractl,
-		unsigned long nr_to_read, unsigned long lookahead_size,
-		bool forced)
+		unsigned long nr_to_read, unsigned long lookahead_size)
 {
 	struct address_space *mapping = ractl->mapping;
 	unsigned long index = readahead_index(ractl);
@@ -356,8 +346,6 @@ static void do_page_cache_ra(struct readahead_control *ractl,
 		return;
 
 	end_index = (isize - 1) >> PAGE_SHIFT;
-	if (end_index > ractl->_max_index)
-		end_index = ractl->_max_index;
 	if (index > end_index)
 		return;
 	/* Don't read past the page containing the last byte of the file */
@@ -369,20 +357,6 @@ static void do_page_cache_ra(struct readahead_control *ractl,
 
 	filemap_invalidate_lock_shared(mapping);
 	page_cache_ra_unbounded(ractl, nr_to_read, lookahead_size);
-#ifdef CONFIG_64BIT
-	if (forced && lru_gen_enabled()) {
-		unsigned long i;
-
-		for (i = 0; i < nr_to_read; i++) {
-			struct folio *folio = filemap_get_folio(mapping, index + i);
-
-			if (!IS_ERR(folio)) {
-				set_bit(PG_oem_reserved_5, folio_flags(folio, 0));
-				folio_put(folio);
-			}
-		}
-	}
-#endif
 	filemap_invalidate_unlock_shared(mapping);
 }
 
@@ -397,13 +371,8 @@ void force_page_cache_ra(struct readahead_control *ractl,
 	struct file_ra_state *ra = ractl->ra;
 	struct backing_dev_info *bdi = inode_to_bdi(mapping->host);
 	unsigned long max_pages;
-	bool ra_done = false;
 
 	if (unlikely(!mapping->a_ops->read_folio && !mapping->a_ops->readahead))
-		return;
-
-	trace_android_rvh_customize_force_ra(ractl, nr_to_read, &ra_done);
-	if (ra_done)
 		return;
 
 	/*
@@ -412,15 +381,12 @@ void force_page_cache_ra(struct readahead_control *ractl,
 	 */
 	max_pages = max_t(unsigned long, bdi->io_pages, ra->ra_pages);
 	nr_to_read = min_t(unsigned long, nr_to_read, max_pages);
-#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
-	trace_android_vh_force_page_cache_ra(mapping, &ractl->android_oem_data1);
-#endif
 	while (nr_to_read) {
 		unsigned long this_chunk = (2 * 1024 * 1024) / PAGE_SIZE;
 
 		if (this_chunk > nr_to_read)
 			this_chunk = nr_to_read;
-		do_page_cache_ra(ractl, this_chunk, 0, true);
+		do_page_cache_ra(ractl, this_chunk, 0);
 
 		nr_to_read -= this_chunk;
 	}
@@ -498,7 +464,7 @@ static unsigned long get_next_ra_size(struct file_ra_state *ra,
  * based on I/O request size and the max_readahead.
  *
  * The code ramps up the readahead size aggressively at first, but slow down as
- * it approaches max_readhead.
+ * it approaches max_readahead.
  */
 
 static inline int ra_alloc_folio(struct readahead_control *ractl, pgoff_t index,
@@ -512,7 +478,6 @@ static inline int ra_alloc_folio(struct readahead_control *ractl, pgoff_t index,
 	mark = round_down(mark, 1UL << order);
 	if (index == mark)
 		folio_set_readahead(folio);
-	trace_android_vh_readahead_add_folio(folio, ractl->mapping);
 	err = filemap_add_folio(ractl->mapping, folio, index, gfp);
 	if (err) {
 		folio_put(folio);
@@ -531,13 +496,12 @@ void page_cache_ra_order(struct readahead_control *ractl,
 	pgoff_t start = readahead_index(ractl);
 	pgoff_t index = start;
 	unsigned int min_order = mapping_min_folio_order(mapping);
-	pgoff_t limit;
+	pgoff_t limit = (i_size_read(mapping->host) - 1) >> PAGE_SHIFT;
 	pgoff_t mark;
 	unsigned int nofs;
 	int err = 0;
 	gfp_t gfp = readahead_gfp_mask(mapping);
 	unsigned int new_order = ra->order;
-	bool bypass = false;
 
 	trace_page_cache_ra_order(mapping->host, start, ra);
 	if (!mapping_large_folio_support(mapping)) {
@@ -545,13 +509,6 @@ void page_cache_ra_order(struct readahead_control *ractl,
 		goto fallback;
 	}
 
-	trace_android_vh_page_cache_ra_order_bypass(ractl, ra, new_order, &gfp,
-						    &bypass);
-	if (bypass)
-		goto fallback;
-
-	limit = (i_size_read(mapping->host) - 1) >> PAGE_SHIFT;
-	limit = min(limit, ractl->_max_index);
 	if (limit > index + ra->size - 1) {
 		limit = index + ra->size - 1;
 		mark = index + ra->size - ra->async_size;
@@ -586,16 +543,9 @@ void page_cache_ra_order(struct readahead_control *ractl,
 		/* Don't allocate pages past EOF */
 		while (order > min_order && index + (1UL << order) - 1 > limit)
 			order--;
-retry:
 		err = ra_alloc_folio(ractl, index, mark, order, gfp);
-		if (err) {
-			bool retry = false;
-
-			trace_android_vh_ra_alloc_retry(&order, &retry);
-			if (retry)
-				goto retry;
+		if (err)
 			break;
-		}
 		index += 1UL << order;
 	}
 
@@ -617,7 +567,7 @@ fallback:
 	 */
 	if (ra->size > index - start)
 		do_page_cache_ra(ractl, ra->size - (index - start),
-				 ra->async_size, false);
+				 ra->async_size);
 }
 
 static unsigned long ractl_max_pages(struct readahead_control *ractl,
@@ -632,9 +582,6 @@ static unsigned long ractl_max_pages(struct readahead_control *ractl,
 	 */
 	if (req_size > max_pages && bdi->io_pages > max_pages)
 		max_pages = min(req_size, bdi->io_pages);
-
-	trace_android_vh_ra_tuning_max_page(ractl, &max_pages);
-
 	return max_pages;
 }
 
@@ -695,7 +642,7 @@ void page_cache_sync_ra(struct readahead_control *ractl,
 	 * readahead state.
 	 */
 	if (contig_count <= req_count) {
-		do_page_cache_ra(ractl, req_count, 0, false);
+		do_page_cache_ra(ractl, req_count, 0);
 		return;
 	}
 	/*
@@ -710,7 +657,6 @@ void page_cache_sync_ra(struct readahead_control *ractl,
 readit:
 	ra->order = 0;
 	ractl->_index = ra->start;
-	trace_android_vh_customize_ractl(ractl, ra, NULL, false);
 	page_cache_ra_order(ractl, ra);
 }
 EXPORT_SYMBOL_GPL(page_cache_sync_ra);
@@ -782,7 +728,6 @@ readit:
 		ra->size -= end - aligned_end;
 	ra->async_size = ra->size;
 	ractl->_index = ra->start;
-	trace_android_vh_customize_ractl(ractl, ra, NULL, true);
 	page_cache_ra_order(ractl, ra);
 }
 EXPORT_SYMBOL_GPL(page_cache_async_ra);
@@ -878,7 +823,6 @@ void readahead_expand(struct readahead_control *ractl,
 		if (!folio)
 			return;
 
-		trace_android_vh_readahead_add_folio(folio, mapping);
 		index = mapping_align_index(mapping, index);
 		if (filemap_add_folio(mapping, folio, index, gfp_mask) < 0) {
 			folio_put(folio);
@@ -908,7 +852,6 @@ void readahead_expand(struct readahead_control *ractl,
 		if (!folio)
 			return;
 
-		trace_android_vh_readahead_add_folio(folio, mapping);
 		index = mapping_align_index(mapping, index);
 		if (filemap_add_folio(mapping, folio, index, gfp_mask) < 0) {
 			folio_put(folio);

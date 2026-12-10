@@ -5,6 +5,7 @@
 
 #include <linux/blk-crypto.h>
 #include <linux/device-mapper.h>
+#include <linux/hex.h>
 #include <linux/module.h>
 
 #define DM_MSG_PREFIX		"default-key"
@@ -252,7 +253,8 @@ static int default_key_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 
 	err = blk_crypto_init_key(&dkc->key, key_bytes, key_size,
 				  dkc->key_type, cipher->mode_num,
-				  dun_bytes, dkc->sector_size);
+				  dun_bytes, dkc->sector_size,
+				  BLK_CRYPTO_CFG_ALLOW_HW);
 	if (err) {
 		ti->error = "Error initializing blk-crypto key";
 		goto bad;
@@ -265,7 +267,6 @@ static int default_key_ctr(struct dm_target *ti, unsigned int argc, char **argv)
 	}
 
 	ti->num_flush_bios = 1;
-	ti->flush_bypasses_map = true;
 
 	err = 0;
 	goto out;
@@ -324,16 +325,23 @@ static int default_key_map(struct dm_target *ti, struct bio *bio)
 	if (WARN_ON_ONCE(dun[0] > dkc->max_dun))
 		return DM_MAPIO_KILL;
 
-	if (bio->bi_opf & REQ_NOWAIT) {
-		if (!bio_crypt_set_ctx_nowait(bio, &dkc->key, dun)) {
-			bio_wouldblock_error(bio);
-			return DM_MAPIO_SUBMITTED;
-		}
-	} else {
-		bio_crypt_set_ctx(bio, &dkc->key, dun, GFP_NOIO);
-	}
+	bio_crypt_set_ctx(bio, &dkc->key, dun, GFP_NOIO);
 
-	return DM_MAPIO_REMAPPED;
+	/*
+	 * Since we've added an encryption context to the bio and
+	 * blk-crypto-fallback may be needed to process it, it's necessary to
+	 * use the fallback-aware bio submission code rather than
+	 * unconditionally returning DM_MAPIO_REMAPPED.
+	 *
+	 * To get the correct accounting for a dm target in the case where
+	 * __blk_crypto_submit_bio() doesn't take ownership of the bio (returns
+	 * true), call __blk_crypto_submit_bio() directly and return
+	 * DM_MAPIO_REMAPPED in that case, rather than relying on
+	 * blk_crypto_submit_bio() which calls submit_bio() in that case.
+	 */
+	if (__blk_crypto_submit_bio(bio))
+		return DM_MAPIO_REMAPPED;
+	return DM_MAPIO_SUBMITTED;
 }
 
 static void default_key_status(struct dm_target *ti, status_type_t type,
@@ -412,7 +420,6 @@ static void default_key_io_hints(struct dm_target *ti,
 	limits->physical_block_size =
 		max_t(unsigned int, limits->physical_block_size, sector_size);
 	limits->io_min = max_t(unsigned int, limits->io_min, sector_size);
-	limits->features |= BLK_FEAT_ORDERED_HWQ;
 }
 
 #ifdef CONFIG_BLK_DEV_ZONED
@@ -432,8 +439,7 @@ static int default_key_report_zones(struct dm_target *ti,
 static struct target_type default_key_target = {
 	.name			= "default-key",
 	.version		= {2, 1, 0},
-	.features		= DM_TARGET_PASSES_CRYPTO | DM_TARGET_ZONED_HM |
-				  DM_TARGET_NOWAIT,
+	.features		= DM_TARGET_PASSES_CRYPTO | DM_TARGET_ZONED_HM,
 	.report_zones		= default_key_report_zones,
 	.module			= THIS_MODULE,
 	.ctr			= default_key_ctr,

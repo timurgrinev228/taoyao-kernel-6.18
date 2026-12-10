@@ -47,7 +47,7 @@ struct sil164_priv {
 #define sil164_dbg(client, format, ...) do {				\
 		if (drm_debug_enabled(DRM_UT_KMS))			\
 			dev_printk(KERN_DEBUG, &client->dev,		\
-				   "%s: " format, __func__, ## __VA_ARGS__);	\
+				   "%s: " format, __func__, ## __VA_ARGS__); \
 	} while (0)
 #define sil164_info(client, format, ...)		\
 	dev_info(&client->dev, format, __VA_ARGS__)
@@ -399,7 +399,7 @@ sil164_encoder_init(struct i2c_client *client,
 	struct sil164_priv *priv;
 	struct i2c_client *slave_client;
 
-	priv = kzalloc(sizeof(*priv), GFP_KERNEL);
+	priv = kzalloc_obj(*priv);
 	if (!priv)
 		return -ENOMEM;
 

@@ -96,7 +96,7 @@ static void init_ir_status(struct intel_iommu *iommu)
 {
 	u32 gsts;
 
-	gsts = dmar_readl(iommu, DMAR_GSTS_REG);
+	gsts = readl(iommu->reg + DMAR_GSTS_REG);
 	if (gsts & DMA_GSTS_IRES)
 		iommu->flags |= VTD_FLAG_IRQ_REMAP_PRE_ENABLED;
 }
@@ -140,6 +140,19 @@ static int alloc_irte(struct intel_iommu *iommu,
 	return index;
 }
 
+static int qi_flush_iec(struct intel_iommu *iommu, int index, int mask)
+{
+	struct qi_desc desc;
+
+	desc.qw0 = QI_IEC_IIDEX(index) | QI_IEC_TYPE | QI_IEC_IM(mask)
+		   | QI_IEC_SELECTIVE;
+	desc.qw1 = 0;
+	desc.qw2 = 0;
+	desc.qw3 = 0;
+
+	return qi_submit_sync(iommu, &desc, 1, 0);
+}
+
 static int modify_irte(struct irq_2_iommu *irq_iommu,
 		       struct irte *irte_modified)
 {
@@ -156,13 +169,6 @@ static int modify_irte(struct irq_2_iommu *irq_iommu,
 	iommu = irq_iommu->iommu;
 
 	index = irq_iommu->irte_index + irq_iommu->sub_handle;
-
-	if (pkvm_enabled()) {
-		rc = pkvm_modify_irte(iommu, index, irte_modified);
-		raw_spin_unlock_irqrestore(&irq_2_ir_lock, flags);
-		return rc;
-	}
-
 	irte = &iommu->ir_table->base[index];
 
 	if ((irte->pst == 1) || (irte_modified->pst == 1)) {
@@ -227,21 +233,6 @@ static int clear_entries(struct irq_2_iommu *irq_iommu)
 
 	iommu = irq_iommu->iommu;
 	index = irq_iommu->irte_index;
-
-	if (pkvm_enabled()) {
-		struct irte zero = { 0 };
-		int n = 1 << irq_iommu->irte_mask;
-		int i, rc = 0;
-
-		for (i = 0; i < n; i++) {
-			rc = pkvm_modify_irte(iommu, index + i, &zero);
-			if (rc)
-				break;
-		}
-		if (i)
-			bitmap_clear(iommu->ir_table->bitmap, index, i);
-		return rc;
-	}
 
 	start = iommu->ir_table->base + index;
 	end = start + (1 << irq_iommu->irte_mask);
@@ -431,7 +422,7 @@ static int iommu_load_old_irte(struct intel_iommu *iommu)
 	u64 irta;
 
 	/* Check whether the old ir-table has the same size as ours */
-	irta = dmar_readq(iommu, DMAR_IRTA_REG);
+	irta = readq(iommu->reg + DMAR_IRTA_REG);
 	if ((irta & INTR_REMAP_TABLE_REG_SIZE_MASK)
 	     != INTR_REMAP_TABLE_REG_SIZE)
 		return -EINVAL;
@@ -474,14 +465,14 @@ static void iommu_set_irq_remapping(struct intel_iommu *iommu, int mode)
 
 	raw_spin_lock_irqsave(&iommu->register_lock, flags);
 
-	dmar_writeq(iommu, DMAR_IRTA_REG,
-		    (addr) | IR_X2APIC_MODE(mode) | INTR_REMAP_TABLE_REG_SIZE);
+	writeq((addr) | IR_X2APIC_MODE(mode) | INTR_REMAP_TABLE_REG_SIZE,
+	       iommu->reg + DMAR_IRTA_REG);
 
 	/* Set interrupt-remapping table pointer */
-	dmar_writel(iommu, DMAR_GCMD_REG, iommu->gcmd | DMA_GCMD_SIRTP);
+	writel(iommu->gcmd | DMA_GCMD_SIRTP, iommu->reg + DMAR_GCMD_REG);
 
 	IOMMU_WAIT_OP(iommu, DMAR_GSTS_REG,
-		      dmar_readl, (sts & DMA_GSTS_IRTPS), sts);
+		      readl, (sts & DMA_GSTS_IRTPS), sts);
 	raw_spin_unlock_irqrestore(&iommu->register_lock, flags);
 
 	/*
@@ -501,16 +492,16 @@ static void iommu_enable_irq_remapping(struct intel_iommu *iommu)
 
 	/* Enable interrupt-remapping */
 	iommu->gcmd |= DMA_GCMD_IRE;
-	dmar_writel(iommu, DMAR_GCMD_REG, iommu->gcmd);
+	writel(iommu->gcmd, iommu->reg + DMAR_GCMD_REG);
 	IOMMU_WAIT_OP(iommu, DMAR_GSTS_REG,
-		      dmar_readl, (sts & DMA_GSTS_IRES), sts);
+		      readl, (sts & DMA_GSTS_IRES), sts);
 
 	/* Block compatibility-format MSIs */
 	if (sts & DMA_GSTS_CFIS) {
 		iommu->gcmd &= ~DMA_GCMD_CFI;
-		dmar_writel(iommu, DMAR_GCMD_REG, iommu->gcmd);
+		writel(iommu->gcmd, iommu->reg + DMAR_GCMD_REG);
 		IOMMU_WAIT_OP(iommu, DMAR_GSTS_REG,
-			      dmar_readl, !(sts & DMA_GSTS_CFIS), sts);
+			      readl, !(sts & DMA_GSTS_CFIS), sts);
 	}
 
 	/*
@@ -542,7 +533,7 @@ static int intel_setup_irq_remapping(struct intel_iommu *iommu)
 	if (iommu->ir_table)
 		return 0;
 
-	ir_table = kzalloc(sizeof(struct ir_table), GFP_KERNEL);
+	ir_table = kzalloc_obj(struct ir_table);
 	if (!ir_table)
 		return -ENOMEM;
 
@@ -667,15 +658,15 @@ static void iommu_disable_irq_remapping(struct intel_iommu *iommu)
 
 	raw_spin_lock_irqsave(&iommu->register_lock, flags);
 
-	sts = dmar_readl(iommu, DMAR_GSTS_REG);
+	sts = readl(iommu->reg + DMAR_GSTS_REG);
 	if (!(sts & DMA_GSTS_IRES))
 		goto end;
 
 	iommu->gcmd &= ~DMA_GCMD_IRE;
-	dmar_writel(iommu, DMAR_GCMD_REG, iommu->gcmd);
+	writel(iommu->gcmd, iommu->reg + DMAR_GCMD_REG);
 
 	IOMMU_WAIT_OP(iommu, DMAR_GSTS_REG,
-		      dmar_readl, !(sts & DMA_GSTS_IRES), sts);
+		      readl, !(sts & DMA_GSTS_IRES), sts);
 
 end:
 	raw_spin_unlock_irqrestore(&iommu->register_lock, flags);
@@ -1021,10 +1012,6 @@ static void disable_irq_remapping(void)
 	struct dmar_drhd_unit *drhd;
 	struct intel_iommu *iommu = NULL;
 
-	/* pKVM doesn't support S3 suspend. */
-	if (WARN_ON(pkvm_enabled()))
-		return;
-
 	/*
 	 * Disable Interrupt-remapping for all the DRHD's now.
 	 */
@@ -1047,10 +1034,6 @@ static int reenable_irq_remapping(int eim)
 	struct dmar_drhd_unit *drhd;
 	bool setup = false;
 	struct intel_iommu *iommu = NULL;
-
-	/* pKVM doesn't support S3 resume. */
-	if (WARN_ON(pkvm_enabled()))
-		return -EOPNOTSUPP;
 
 	for_each_iommu(iommu, drhd)
 		if (iommu->qi)
@@ -1385,7 +1368,7 @@ static void intel_irq_remapping_prepare_irte(struct intel_ir_data *data,
 		break;
 	case X86_IRQ_ALLOC_TYPE_PCI_MSI:
 	case X86_IRQ_ALLOC_TYPE_PCI_MSIX:
-		if (posted_msi_supported()) {
+		if (posted_msi_enabled()) {
 			prepare_irte_posted(irte);
 			data->irq_2_iommu.posted_msi = 1;
 		}
@@ -1443,7 +1426,7 @@ static int intel_irq_remapping_alloc(struct irq_domain *domain,
 		return ret;
 
 	ret = -ENOMEM;
-	data = kzalloc(sizeof(*data), GFP_KERNEL);
+	data = kzalloc_obj(*data);
 	if (!data)
 		goto out_free_parent;
 
@@ -1465,7 +1448,7 @@ static int intel_irq_remapping_alloc(struct irq_domain *domain,
 		}
 
 		if (i > 0) {
-			ird = kzalloc(sizeof(*ird), GFP_KERNEL);
+			ird = kzalloc_obj(*ird);
 			if (!ird)
 				goto out_free_data;
 			/* Initialize the common data */
@@ -1477,7 +1460,7 @@ static int intel_irq_remapping_alloc(struct irq_domain *domain,
 
 		irq_data->hwirq = (index << 16) + i;
 		irq_data->chip_data = ird;
-		if (posted_msi_supported() &&
+		if (posted_msi_enabled() &&
 		    ((info->type == X86_IRQ_ALLOC_TYPE_PCI_MSI) ||
 		     (info->type == X86_IRQ_ALLOC_TYPE_PCI_MSIX)))
 			irq_data->chip = &intel_ir_chip_post_msi;

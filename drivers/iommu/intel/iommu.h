@@ -23,13 +23,10 @@
 #include <linux/xarray.h>
 #include <linux/perf_event.h>
 #include <linux/pci.h>
+#include <linux/generic_pt/iommu.h>
 
-#include <asm/cacheflush.h>
 #include <asm/iommu.h>
 #include <uapi/linux/iommufd.h>
-
-#include <asm/pkvm_spinlock.h>
-#include "pkvm_iommu.h"
 
 /*
  * VT-d hardware uses 4KiB page size regardless of host page size.
@@ -56,29 +53,6 @@
 
 #define DMA_SL_PTE_DIRTY_BIT	9
 #define DMA_SL_PTE_DIRTY	BIT_ULL(DMA_SL_PTE_DIRTY_BIT)
-
-#ifdef CONFIG_PKVM_INTEL
-/*
- * pKVM hypervisor does unmap in two pass:
- * 1. Walk the page table, unpresent the leaf PTE for all mappings in
- *    the range to be unmapped and flush caches(iotlb/devtlb).
- * 2. Walk the page table again, determine the physical pages in the
- *    unmapped region and unpin them.
- *
- * This is to guarantee that the host would not be able to donate the
- * pages until the caches are flushed. And cache flushing is done after
- * all pages in the range are unmapped for efficiency and performance.
- *
- * So we need a reliable way to determine if a leaf PTE points to a
- * valid mapping even after unpresented. FL/SL address can be used
- * for this, but only under the assumption that address 0 is not used
- * for mapping. Rather, lets use an unused bit in the PTE to denote
- * that the PTE has a valid mapping.
- * Bit 63 is ignored by hardware in both FL and SL mode, Use that to
- * denote that the leaf PTE is mapped.
- */
-#define DMA_PTE_MAPPED		BIT_ULL(63)
-#endif /* CONFIG_PKVM_INTEL */
 
 #define ADDR_WIDTH_5LEVEL	(57)
 #define ADDR_WIDTH_4LEVEL	(48)
@@ -162,9 +136,6 @@
 #define DMAR_PERFCNTROFF_REG	0x31c
 #define DMAR_PERFINTRSTS_REG	0x324
 #define DMAR_PERFINTRCTL_REG	0x328
-#define DMAR_PERFINTRDATA_REG	0x32c
-#define DMAR_PERFINTRADDR_REG	0x330
-#define DMAR_PERFINTRUADDR_REG	0x334
 #define DMAR_PERFEVNTCAP_REG	0x380
 #define DMAR_ECMD_REG		0x400
 #define DMAR_ECEO_REG		0x408
@@ -175,29 +146,7 @@
 #define DMAR_IQER_REG_ITESID(reg)	FIELD_GET(GENMASK_ULL(47, 32), reg)
 #define DMAR_IQER_REG_ICESID(reg)	FIELD_GET(GENMASK_ULL(63, 48), reg)
 
-#define __DOMAIN_MAX_ADDR(gaw) ((((uint64_t)1) << (gaw)) - 1)
-#define __DOMAIN_MAX_PFN(gaw)  ((((uint64_t)1) << ((gaw) - VTD_PAGE_SHIFT)) - 1)
-
-/* We limit DOMAIN_MAX_PFN to fit in an unsigned long, and DOMAIN_MAX_ADDR
-   to match. That way, we can use 'unsigned long' for PFNs with impunity. */
-#define DOMAIN_MAX_PFN(gaw)	((unsigned long) min_t(uint64_t, \
-				__DOMAIN_MAX_PFN(gaw), (unsigned long)-1))
-#define DOMAIN_MAX_ADDR(gaw)	(((uint64_t)__DOMAIN_MAX_PFN(gaw)) << VTD_PAGE_SHIFT)
-
-
 #define OFFSET_STRIDE		(9)
-
-#if defined(CONFIG_PKVM_INTEL) && !defined(__PKVM_HYP__)
-#define dmar_readq(iommu, o)		pkvm_readq((iommu)->reg, (iommu)->reg_phys, o)
-#define dmar_writeq(iommu, o, v)	pkvm_writeq((iommu)->reg, (iommu)->reg_phys, o, v)
-#define dmar_readl(iommu, o)		pkvm_readl((iommu)->reg, (iommu)->reg_phys, o)
-#define dmar_writel(iommu, o, v)	pkvm_writel((iommu)->reg, (iommu)->reg_phys, o, v)
-#else
-#define dmar_readq(iommu, o) readq((iommu)->reg + o)
-#define dmar_writeq(iommu, o, v) writeq(v, (iommu)->reg + o)
-#define dmar_readl(iommu, o) readl((iommu)->reg + o)
-#define dmar_writel(iommu, o, v) writel(v, (iommu)->reg + o)
-#endif /* CONFIG_PKVM_INTEL */
 
 #define DMAR_VER_MAJOR(v)		(((v) & 0xf0) >> 4)
 #define DMAR_VER_MINOR(v)		((v) & 0x0f)
@@ -410,7 +359,7 @@
 do {									\
 	cycles_t start_time = get_cycles();				\
 	while (1) {							\
-		sts = op(iommu, offset);				\
+		sts = op(iommu->reg + offset);				\
 		if (cond)						\
 			break;						\
 		if (DMAR_OPERATION_TIMEOUT < (get_cycles() - start_time))\
@@ -525,13 +474,9 @@ struct qi_desc {
 };
 
 struct q_inval {
-#ifndef __PKVM_HYP__
 	raw_spinlock_t  q_lock;
-#else
-	pkvm_spinlock_t	q_lock;
-#endif
 	void		*desc;          /* invalidation queue */
-	int             desc_status[QI_LENGTH]; /* desc status */
+	int             *desc_status;   /* desc status */
 	int             free_head;      /* first free entry */
 	int             free_tail;      /* last free entry */
 	int             free_cnt;
@@ -543,7 +488,6 @@ struct q_inval {
 #define PRQ_RING_MASK	(PRQ_SIZE - 0x20)
 #define PRQ_DEPTH	(PRQ_SIZE >> 5)
 
-#ifndef __PKVM_HYP__
 struct dmar_pci_notify_info;
 
 #ifdef CONFIG_IRQ_REMAP
@@ -564,7 +508,6 @@ void intel_irq_remap_add_device(struct dmar_pci_notify_info *info);
 static inline void
 intel_irq_remap_add_device(struct dmar_pci_notify_info *info) { }
 #endif
-#endif /* !__PKVM_HYP__ */
 
 struct iommu_flush {
 	void (*flush_context)(struct intel_iommu *iommu, u16 did, u16 sid,
@@ -588,21 +531,11 @@ enum {
 #define sm_supported(iommu)	(intel_iommu_sm && ecap_smts((iommu)->ecap))
 #define pasid_supported(iommu)	(sm_supported(iommu) &&			\
 				 ecap_pasid((iommu)->ecap))
-/* pKVM doesn't yet support dirty tracking, nested and PRS */
-#ifndef __PKVM_HYP__
-#define ssads_supported(iommu) (!pkvm_enabled() &&                    \
-				sm_supported(iommu) &&                 \
+#define ssads_supported(iommu) (sm_supported(iommu) &&                 \
 				ecap_slads((iommu)->ecap) &&           \
 				ecap_smpwc(iommu->ecap))
-
-#define nested_supported(iommu)	(!pkvm_enabled() && sm_supported(iommu) &&\
+#define nested_supported(iommu)	(sm_supported(iommu) &&			\
 				 ecap_nest((iommu)->ecap))
-#define prs_supported(iommu)	(!pkvm_enabled() && ecap_prs((iommu)->ecap))
-#else
-#define ssads_supported(iommu)	false
-#define nested_supported(iommu)	false
-#define prs_supported(iommu)	false
-#endif
 
 struct pasid_entry;
 struct pasid_state_entry;
@@ -657,64 +590,35 @@ struct qi_batch {
 };
 
 struct dmar_domain {
-#ifndef __PKVM_HYP__
-	int	nid;			/* node id */
-	struct xarray iommu_array;	/* Attached IOMMU array */
-#endif
+	union {
+		struct iommu_domain domain;
+		struct pt_iommu iommu;
+		/* First stage page table */
+		struct pt_iommu_x86_64 fspt;
+		/* Second stage page table */
+		struct pt_iommu_vtdss sspt;
+	};
 
-	u8 iommu_coherency: 1;		/* indicate coherency of iommu access */
-	u8 force_snooping : 1;		/* Create IOPTEs with snoop control */
-	u8 set_pte_snp:1;
-	u8 use_first_level:1;		/* DMA translation for the domain goes
-					 * through the first level page table,
-					 * otherwise, goes through the second
-					 * level.
-					 */
+	struct xarray iommu_array;	/* Attached IOMMU array */
+
+	u8 force_snooping:1;		/* Create PASID entry with snoop control */
 	u8 dirty_tracking:1;		/* Dirty tracking is enabled */
 	u8 nested_parent:1;		/* Has other domains nested on it */
-	u8 has_mappings:1;		/* Has mappings configured through
-					 * iommu_map() interface.
-					 */
 	u8 iotlb_sync_map:1;		/* Need to flush IOTLB cache or write
 					 * buffer when creating mappings.
 					 */
-#if defined(CONFIG_PKVM_INTEL) && !defined(__PKVM_HYP__)
-	u8 pkvm_nested:1;		/* pKVM hypervisor uses nested
-					 * translation for this domain.
-					 */
-#endif
 
-#ifndef __PKVM_HYP__
 	spinlock_t lock;		/* Protect device tracking lists */
 	struct list_head devices;	/* all devices' list */
 	struct list_head dev_pasids;	/* all attached pasids */
 
 	spinlock_t cache_lock;		/* Protect the cache tag list */
-#endif
 	struct list_head cache_tags;	/* Cache tag list */
 	struct qi_batch *qi_batch;	/* Batched QI descriptors */
 
-	int		iommu_superpage;/* Level of superpages supported:
-					   0 == 4KiB (no superpages), 1 == 2MiB,
-					   2 == 1GiB, 3 == 512GiB, 4 == 1TiB */
-#ifndef __PKVM_HYP__
 	union {
 		/* DMA remapping domain */
 		struct {
-			/* virtual address */
-			struct dma_pte	*pgd;
-			/* max guest address width */
-			int		gaw;
-			/*
-			 * adjusted guest address width:
-			 *   0: level 2 30-bit
-			 *   1: level 3 39-bit
-			 *   2: level 4 48-bit
-			 *   3: level 5 57-bit
-			 */
-			int		agaw;
-			/* maximum mapped address */
-			u64		max_addr;
 			/* Protect the s1_domains list */
 			spinlock_t	s1_lock;
 			/* Track s1_domains nested on this domain */
@@ -736,62 +640,10 @@ struct dmar_domain {
 			struct mmu_notifier notifier;
 		};
 	};
-#endif
-
-	struct iommu_domain domain;	/* generic domain data structure for
-					   iommu core */
-#ifdef __PKVM_HYP__
-	/* virtual address */
-	struct dma_pte	*pgd;
-	/* max guest address width */
-	int		gaw;
-	/*
-	 * adjusted guest address width:
-	 *   0: level 2 30-bit
-	 *   1: level 3 39-bit
-	 *   2: level 4 48-bit
-	 *   3: level 5 57-bit
-	 */
-	int		agaw;
-	/* maximum mapped address */
-	u64		max_addr;
-
-	atomic_t refcount;
-	unsigned int index;
-	/* pKVM equivalent of the host's iommu_array, indexed by iommu->idx. */
-	struct iommu_domain_info iommu_info[PKVM_MAX_IOMMU_NUM];
-	struct pkvm_memcache mc;
-
-	/* parent page table which the user domain is nested on */
-	struct dmar_domain *s2_domain;
-	/* page table attributes */
-	struct iommu_hwpt_vtd_s1 s1_cfg;
-
-	/*
-	 * Lock to protect the mapping operations
-	 * on this domain.
-	 */
-	pkvm_spinlock_t lock;
-	pkvm_spinlock_t cache_lock;		/* Protect the cache tag list */
-	struct qi_batch _qi_batch;		/* domain->qi_batch = &domain->_qi_batch */
-
-	struct hlist_node hnode;
-#endif /* __PKVM_HYP__ */
 };
-
-#ifndef __PKVM_HYP__
-#ifdef CONFIG_PKVM_INTEL
-static inline bool domain_pkvm_nested(struct dmar_domain *domain)
-{
-	return domain->pkvm_nested;
-}
-#else
-static inline bool domain_pkvm_nested(struct dmar_domain *domain)
-{
-	return false;
-}
-#endif
-#endif
+PT_IOMMU_CHECK_DOMAIN(struct dmar_domain, iommu, domain);
+PT_IOMMU_CHECK_DOMAIN(struct dmar_domain, sspt.iommu, domain);
+PT_IOMMU_CHECK_DOMAIN(struct dmar_domain, fspt.iommu, domain);
 
 /*
  * In theory, the VT-d 4.0 spec can support up to 2 ^ 16 counters.
@@ -803,7 +655,6 @@ static inline bool domain_pkvm_nested(struct dmar_domain *domain)
  */
 #define IOMMU_PMU_IDX_MAX		64
 
-#ifndef __PKVM_HYP__
 struct iommu_pmu {
 	struct intel_iommu	*iommu;
 	u32			num_cntr;	/* Number of counters */
@@ -849,6 +700,7 @@ struct intel_iommu {
 	/* mutex to protect domain_ida */
 	struct mutex	did_lock;
 	struct ida	domain_ida; /* domain id allocator */
+	unsigned long	max_domain_id;
 	unsigned long	*copied_tables; /* bitmap of copied tables */
 	spinlock_t	lock; /* protect context, domain ids */
 	struct root_entry *root_entry; /* virtual address */
@@ -884,65 +736,7 @@ struct intel_iommu {
 
 	struct iommu_pmu *pmu;
 };
-#else
-struct intel_iommu {
-	void __iomem	*reg; /* Pointer to hardware regs, virtual addr */
-	u64		reg_phys; /* physical address of hw register set */
-	u64		reg_size; /* size of hw register set */
-	u64		cap;
-	u64		ecap;
-	u32		vgsts;	/* Virtual GSTS register */
-	u64		viqa;  /* Virtual IQA register */
-	u64		vrta; /* Virtual RTA register */
-	u64		virta; /* Virtual IRTA register */
-	struct irte	*ir_table; /* VA of hypervisor-protected interrupt remapping table */
-	int		seq_id;	/* sequence id of the iommu */
-	unsigned int	idx;	/* index in the hypervisor's iommu array */
-	int		agaw; /* agaw of this iommu */
-	int		msagaw; /* max sagaw of this iommu */
-	struct q_inval  _qi;    /* Queued invalidation info */
-	struct q_inval  *qi;    /* Pointer to _qi. Enables host code re-use */
-	struct iommu_flush flush;
-	struct root_entry *root_entry;
-	bool		pmu_supported;
-	u64		pmu_perfcap;
-	u32		pmu_cfg;
-	u32		pmu_overflow;
-	u32		pmu_counter;
-	u32		pmu_num_cntr;
-	u32		pmu_num_eg;
-	u32		pmu_cntr_width;
-	u32		pmu_cntr_stride;
-	u32		pmu_filter;
-	u32		pmu_cntrcap[IOMMU_PMU_IDX_MAX];
-	/*
-	 * Virtual address of page donated by host for constructing
-	 * translation structures(context table/pasid table). This
-	 * page is passed in by hypercalls that construct the
-	 * translation structures.
-	 */
-	void		*donation_page;
-	pkvm_spinlock_t lock;
 
-	pkvm_spinlock_t did_lock;
-	DECLARE_BITMAP(did_map, PKVM_MAX_DOMAIN_NUM);
-};
-
-/*
- * Get the page donated by host for constructing
- * translation structures(context/pasid).
- * Requires the caller to hold iommu->lock
- */
-static inline void *pkvm_iommu_donation_page(struct intel_iommu *iommu)
-{
-	void *donation_page = iommu->donation_page;
-
-	iommu->donation_page = NULL;
-	return donation_page;
-}
-#endif /* !__PKVM_HYP__ */
-
-#ifndef __PKVM_HYP__
 /* PCI domain-device relationship */
 struct device_domain_info {
 	struct list_head link;	/* link to domain siblings */
@@ -979,56 +773,6 @@ struct dev_pasid_info {
 	struct dentry *debugfs_dentry; /* pointer to pasid directory dentry */
 #endif
 };
-#else
-/* Pull in struct pasid_table definition for _pasid_table */
-#include "pasid.h"
-struct device_domain_info {
-	u8 bus;			/* PCI bus number */
-	u8 devfn;		/* PCI devfn number */
-	u16 pfsid;		/* SRIOV physical function source ID */
-	u8 pasid_supported:3;
-	u8 pasid_enabled:1;
-	u8 pri_supported:1;
-	u8 pri_enabled:1;
-	u8 ats_supported:1;
-	u8 ats_enabled:1;
-	u8 ats_qdep;
-	struct intel_iommu *iommu; /* IOMMU used by this device */
-	struct pasid_table _pasid_table;
-	struct pasid_table *pasid_table; /* pasid table */
-};
-
-static inline void pkvm_populate_pfsid(struct device_domain_info *info)
-{
-	if (info->ats_supported && ecap_dit(info->iommu->ecap)) {
-		/*
-		 * Device is in SATC and optimistically assuming that a well crafted SATC
-		 * would contain only physical functions, its safe to set pfsid = bdf.
-		 * TODO: We should probably be verifying SATC for existence of only
-		 * physical functions during pkvm initialization.
-		 */
-		info->pfsid = PCI_DEVID(info->bus, info->devfn);
-	} else {
-		info->pfsid = 0;
-	}
-}
-
-static inline void pkvm_populate_dev_info_from_ce(struct device_domain_info *info,
-						  struct context_entry *ce)
-{
-	/*
-	 * Derive the device's ATS state from the live context entry so
-	 * the device-TLB flush below is driven by hardware state rather
-	 * than a host-supplied flag. Bit 2 is CE.DTE in scalable mode;
-	 * in legacy mode the only translation type that sets it is
-	 * CONTEXT_TT_DEV_IOTLB, so the same test is valid for both.
-	 */
-	info->ats_supported = !!(ce->lo & BIT_ULL(2));
-	info->ats_enabled = info->ats_supported;
-
-	pkvm_populate_pfsid(info);
-}
-#endif /* !__PKVM_HYP__ */
 
 static inline void __iommu_flush_cache(
 	struct intel_iommu *iommu, void *addr, int size)
@@ -1037,20 +781,11 @@ static inline void __iommu_flush_cache(
 		clflush_cache_range(addr, size);
 }
 
-static inline void domain_flush_cache(struct dmar_domain *domain,
-			       void *addr, int size)
-{
-	if (!domain->iommu_coherency)
-		clflush_cache_range(addr, size);
-}
-
-#ifndef __PKVM_HYP__
 /* Convert generic struct iommu_domain to private struct dmar_domain */
 static inline struct dmar_domain *to_dmar_domain(struct iommu_domain *dom)
 {
 	return container_of(dom, struct dmar_domain, domain);
 }
-#endif
 
 /*
  * Domain ID 0 and 1 are reserved:
@@ -1070,21 +805,12 @@ static inline struct dmar_domain *to_dmar_domain(struct iommu_domain *dom)
 #define FLPT_DEFAULT_DID		1
 #define IDA_START_DID			2
 
-#ifndef __PKVM_HYP__
 /* Retrieve the domain ID which has allocated to the domain */
 static inline u16
 domain_id_iommu(struct dmar_domain *domain, struct intel_iommu *iommu)
 {
-	struct iommu_domain_info *info;
-
-	/*
-	 * Under pKVM, the hypervisor owns domain IDs and the host doesn't
-	 * track them.
-	 */
-	if (pkvm_enabled())
-		return 0;
-
-	info = xa_load(&domain->iommu_array, iommu->seq_id);
+	struct iommu_domain_info *info =
+			xa_load(&domain->iommu_array, iommu->seq_id);
 
 	return info->did;
 }
@@ -1103,7 +829,6 @@ static inline bool dev_is_real_dma_subdevice(struct device *dev)
 	return dev && dev_is_pci(dev) &&
 	       pci_real_dma_dev(to_pci_dev(dev)) != to_pci_dev(dev);
 }
-#endif /* !__PKVM_HYP__ */
 
 /*
  * 0: readable
@@ -1118,12 +843,7 @@ struct dma_pte {
 	u64 val;
 };
 
-static inline void dma_clear_pte(struct dma_pte *pte)
-{
-	pte->val = 0;
-}
-
-static inline u64 __dma_pte_addr(struct dma_pte *pte)
+static inline u64 dma_pte_addr(struct dma_pte *pte)
 {
 #ifdef CONFIG_64BIT
 	return pte->val & VTD_PAGE_MASK;
@@ -1133,52 +853,14 @@ static inline u64 __dma_pte_addr(struct dma_pte *pte)
 #endif
 }
 
-#ifdef CONFIG_PKVM_INTEL
-static inline u64 dma_pte_addr(struct dma_pte *pte)
-{
-	return __dma_pte_addr(pte) & ~DMA_PTE_MAPPED;
-}
-
-static inline bool dma_pte_mapped(struct dma_pte *pte)
-{
-	return pte->val & DMA_PTE_MAPPED;
-}
-#else
-static inline u64 dma_pte_addr(struct dma_pte *pte)
-{
-	return __dma_pte_addr(pte);
-}
-#endif /* CONFIG_PKVM_INTEL */
-
 static inline bool dma_pte_present(struct dma_pte *pte)
 {
 	return (pte->val & 3) != 0;
 }
 
-static inline bool dma_sl_pte_test_and_clear_dirty(struct dma_pte *pte,
-						   unsigned long flags)
-{
-	if (flags & IOMMU_DIRTY_NO_CLEAR)
-		return (pte->val & DMA_SL_PTE_DIRTY) != 0;
-
-	return test_and_clear_bit(DMA_SL_PTE_DIRTY_BIT,
-				  (unsigned long *)&pte->val);
-}
-
 static inline bool dma_pte_superpage(struct dma_pte *pte)
 {
 	return (pte->val & DMA_PTE_LARGE_PAGE);
-}
-
-static inline bool first_pte_in_page(struct dma_pte *pte)
-{
-	return IS_ALIGNED((unsigned long)pte, VTD_PAGE_SIZE);
-}
-
-static inline int nr_pte_to_next_page(struct dma_pte *pte)
-{
-	return first_pte_in_page(pte) ? BIT_ULL(VTD_STRIDE_SHIFT) :
-		(struct dma_pte *)ALIGN((unsigned long)pte, VTD_PAGE_SIZE) - pte;
 }
 
 static inline bool context_present(struct context_entry *context)
@@ -1196,16 +878,6 @@ static inline int agaw_to_level(int agaw)
 	return agaw + 2;
 }
 
-static inline u16 level_to_agaw(int level)
-{
-	return (level == 3) ? 1 : (level == 4) ? 2 : 3;
-}
-
-static inline int agaw_to_width(int agaw)
-{
-	return min_t(int, 30 + agaw * LEVEL_STRIDE, MAX_AGAW_WIDTH);
-}
-
 static inline int width_to_agaw(int width)
 {
 	return DIV_ROUND_UP(width - 30, LEVEL_STRIDE);
@@ -1221,25 +893,6 @@ static inline int pfn_level_offset(u64 pfn, int level)
 	return (pfn >> level_to_offset_bits(level)) & LEVEL_MASK;
 }
 
-static inline u64 level_mask(int level)
-{
-	return -1ULL << level_to_offset_bits(level);
-}
-
-static inline u64 level_size(int level)
-{
-	return 1ULL << level_to_offset_bits(level);
-}
-
-static inline u64 align_to_level(u64 pfn, int level)
-{
-	return (pfn + level_size(level) - 1) & level_mask(level);
-}
-
-static inline unsigned long lvl_to_nr_pages(unsigned int lvl)
-{
-	return 1UL << min_t(int, (lvl - 1) * LEVEL_STRIDE, MAX_AGAW_PFN_WIDTH);
-}
 
 static inline void context_set_present(struct context_entry *context)
 {
@@ -1312,30 +965,6 @@ static inline void context_clear_entry(struct context_entry *context)
 	context->hi = 0;
 }
 
-#ifndef __PKVM_HYP__
-void domain_context_clear_one(struct device_domain_info *info,
-			      u8 bus, u8 devfn);
-#else
-void domain_context_clear_one(struct device_domain_info *info,
-			      u8 bus, u8 devfn,
-			      struct dmar_domain **domain);
-#endif
-int domain_context_mapping_one(struct dmar_domain *domain,
-			       struct intel_iommu *iommu,
-#ifdef __PKVM_HYP__
-			       struct device_domain_info *info,
-			       u16 did,
-#endif
-			       u8 bus, u8 devfn);
-
-int domain_map(struct dmar_domain *domain, unsigned long iov_pfn,
-	       unsigned long phys_pfn, unsigned long nr_pages,
-	       int prot, gfp_t gfp);
-
-void domain_unmap(struct dmar_domain *domain, unsigned long start_pfn,
-		  unsigned long last_pfn, struct iommu_pages_list *freelist);
-
-#ifndef __PKVM_HYP__
 #ifdef CONFIG_INTEL_IOMMU
 static inline bool context_copied(struct intel_iommu *iommu, u8 bus, u8 devfn)
 {
@@ -1357,12 +986,6 @@ clear_context_copied(struct intel_iommu *iommu, u8 bus, u8 devfn)
 	clear_bit(((long)bus << 8) | devfn, iommu->copied_tables);
 }
 #endif /* CONFIG_INTEL_IOMMU */
-#else
-static inline bool context_copied(struct intel_iommu *iommu, u8 bus, u8 devfn)
-{
-	return false;
-}
-#endif /* ! __PKVM_HYP__ */
 
 /*
  * Set the RID_PASID field of a scalable mode context entry. The
@@ -1455,31 +1078,26 @@ static inline void qi_desc_dev_iotlb(u16 sid, u16 pfsid, u16 qdep, u64 addr,
 	desc->qw3 = 0;
 }
 
+/* PASID-selective IOTLB invalidation */
+static inline void qi_desc_piotlb_all(u16 did, u32 pasid, struct qi_desc *desc)
+{
+	desc->qw0 = QI_EIOTLB_PASID(pasid) | QI_EIOTLB_DID(did) |
+		    QI_EIOTLB_GRAN(QI_GRAN_NONG_PASID) | QI_EIOTLB_TYPE;
+	desc->qw1 = 0;
+}
+
+/* Page-selective-within-PASID IOTLB invalidation */
 static inline void qi_desc_piotlb(u16 did, u32 pasid, u64 addr,
-				  unsigned long npages, bool ih,
+				  unsigned int size_order, bool ih,
 				  struct qi_desc *desc)
 {
-	if (npages == -1) {
-		desc->qw0 = QI_EIOTLB_PASID(pasid) |
-				QI_EIOTLB_DID(did) |
-				QI_EIOTLB_GRAN(QI_GRAN_NONG_PASID) |
-				QI_EIOTLB_TYPE;
-		desc->qw1 = 0;
-	} else {
-		int mask = ilog2(__roundup_pow_of_two(npages));
-		unsigned long align = (1ULL << (VTD_PAGE_SHIFT + mask));
-
-		if (WARN_ON_ONCE(!IS_ALIGNED(addr, align)))
-			addr = ALIGN_DOWN(addr, align);
-
-		desc->qw0 = QI_EIOTLB_PASID(pasid) |
-				QI_EIOTLB_DID(did) |
-				QI_EIOTLB_GRAN(QI_GRAN_PSI_PASID) |
-				QI_EIOTLB_TYPE;
-		desc->qw1 = QI_EIOTLB_ADDR(addr) |
-				QI_EIOTLB_IH(ih) |
-				QI_EIOTLB_AM(mask);
-	}
+	/*
+	 * calculate_psi_aligned_address() must be used for addr and size_order
+	 */
+	desc->qw0 = QI_EIOTLB_PASID(pasid) | QI_EIOTLB_DID(did) |
+		    QI_EIOTLB_GRAN(QI_GRAN_PSI_PASID) | QI_EIOTLB_TYPE;
+	desc->qw1 = QI_EIOTLB_ADDR(addr) | QI_EIOTLB_IH(ih) |
+		    QI_EIOTLB_AM(size_order);
 }
 
 static inline void qi_desc_dev_iotlb_pasid(u16 sid, u16 pfsid, u32 pasid,
@@ -1533,7 +1151,6 @@ int dmar_enable_qi(struct intel_iommu *iommu);
 void dmar_disable_qi(struct intel_iommu *iommu);
 int dmar_reenable_qi(struct intel_iommu *iommu);
 void qi_global_iec(struct intel_iommu *iommu);
-int qi_flush_iec(struct intel_iommu *iommu, int index, int mask);
 
 void qi_flush_context(struct intel_iommu *iommu, u16 did,
 		      u16 sid, u8 fm, u64 type);
@@ -1542,8 +1159,7 @@ void qi_flush_iotlb(struct intel_iommu *iommu, u16 did, u64 addr,
 void qi_flush_dev_iotlb(struct intel_iommu *iommu, u16 sid, u16 pfsid,
 			u16 qdep, u64 addr, unsigned mask);
 
-void qi_flush_piotlb(struct intel_iommu *iommu, u16 did, u32 pasid, u64 addr,
-		     unsigned long npages, bool ih);
+void qi_flush_piotlb_all(struct intel_iommu *iommu, u16 did, u32 pasid);
 
 void qi_flush_dev_iotlb_pasid(struct intel_iommu *iommu, u16 sid, u16 pfsid,
 			      u32 pasid, u16 qdep, u64 addr,
@@ -1600,7 +1216,6 @@ struct cache_tag {
 	struct list_head node;
 	enum cache_tag_type type;
 	struct intel_iommu *iommu;
-#ifndef __PKVM_HYP__
 	/*
 	 * The @dev field represents the location of the cache. For IOTLB, it
 	 * resides on the IOMMU hardware. @dev stores the device pointer to
@@ -1608,33 +1223,17 @@ struct cache_tag {
 	 * @dev stores the device pointer to that endpoint.
 	 */
 	struct device *dev;
-#else
-	u8 bus;
-	u8 devfn;
-	u16 pfsid;
-	u8 ats_qdep;
-	unsigned int index;
-#endif
 	u16 domain_id;
 	ioasid_t pasid;
 	unsigned int users;
 };
 
-#ifndef __PKVM_HYP__
 int cache_tag_assign(struct dmar_domain *domain, u16 did, struct device *dev,
 		     ioasid_t pasid, enum cache_tag_type type);
 int cache_tag_assign_domain(struct dmar_domain *domain,
 			    struct device *dev, ioasid_t pasid);
 void cache_tag_unassign_domain(struct dmar_domain *domain,
 			       struct device *dev, ioasid_t pasid);
-#else
-int cache_tag_assign(struct dmar_domain *domain, u16 did, struct pkvm_device *dev,
-		     ioasid_t pasid, enum cache_tag_type type);
-int cache_tag_assign_domain(struct dmar_domain *domain,
-			    u16 did, struct pkvm_device *dev, ioasid_t pasid);
-void cache_tag_unassign_domain(struct dmar_domain *domain,
-			       u16 did, struct pkvm_device *dev, ioasid_t pasid);
-#endif
 void cache_tag_flush_range(struct dmar_domain *domain, unsigned long start,
 			   unsigned long end, int ih);
 void cache_tag_flush_all(struct dmar_domain *domain);
@@ -1642,9 +1241,8 @@ void cache_tag_flush_range_np(struct dmar_domain *domain, unsigned long start,
 			      unsigned long end);
 
 void intel_context_flush_no_pasid(struct device_domain_info *info,
-				  struct context_entry *context, u16 did);
+				  struct context_entry *context, u16 did, u16 sid);
 
-#ifndef __PKVM_HYP__
 int intel_iommu_enable_prq(struct intel_iommu *iommu);
 int intel_iommu_finish_prq(struct intel_iommu *iommu);
 void intel_iommu_page_response(struct device *dev, struct iopf_fault *evt,
@@ -1726,61 +1324,26 @@ static inline void intel_iommu_debugfs_remove_dev_pasid(struct dev_pasid_info *d
 #endif /* CONFIG_INTEL_IOMMU_DEBUGFS */
 
 extern const struct attribute_group *intel_iommu_groups[];
-#endif /* !__PKVM_HYP__ */
 struct context_entry *iommu_context_addr(struct intel_iommu *iommu, u8 bus,
 					 u8 devfn, int alloc);
 
-#ifndef __PKVM_HYP__
 extern const struct iommu_ops intel_iommu_ops;
 extern const struct iommu_domain_ops intel_fs_paging_domain_ops;
 extern const struct iommu_domain_ops intel_ss_paging_domain_ops;
-#endif /* !__PKVM_HYP__ */
 
 static inline bool intel_domain_is_fs_paging(struct dmar_domain *domain)
 {
-#ifndef __PKVM_HYP__
 	return domain->domain.ops == &intel_fs_paging_domain_ops;
-#else
-	return domain->use_first_level;
-#endif
 }
 
-#ifndef __PKVM_HYP__
 static inline bool intel_domain_is_ss_paging(struct dmar_domain *domain)
 {
 	return domain->domain.ops == &intel_ss_paging_domain_ops;
 }
-#endif /* !__PKVM_HYP__ */
 
-#ifdef CONFIG_PKVM_INTEL
-extern bool intel_iommu_pkvm_use_nested;
-#endif
-
-#ifdef CONFIG_INTEL_IOMMU
 extern int intel_iommu_sm;
-extern int intel_iommu_superpage;
 int iommu_calculate_agaw(struct intel_iommu *iommu);
 int iommu_calculate_max_sagaw(struct intel_iommu *iommu);
-
-static inline bool iommu_paging_structure_coherency(struct intel_iommu *iommu)
-{
-	return sm_supported(iommu) ?
-			ecap_smpwc(iommu->ecap) : ecap_coherent(iommu->ecap);
-}
-
-static inline int iommu_superpage_capability(struct intel_iommu *iommu,
-					     bool first_stage)
-{
-	if (!intel_iommu_superpage)
-		return 0;
-
-	if (first_stage)
-		return cap_fl1gp_support(iommu->cap) ? 2 : 1;
-
-	return fls(cap_super_page_val(iommu->cap));
-}
-
-#ifndef __PKVM_HYP__
 int ecmd_submit_sync(struct intel_iommu *iommu, u8 ecmd, u64 oa, u64 ob);
 
 static inline bool ecmd_has_pmu_essential(struct intel_iommu *iommu)
@@ -1788,25 +1351,64 @@ static inline bool ecmd_has_pmu_essential(struct intel_iommu *iommu)
 	return (iommu->ecmdcap[DMA_ECMD_ECCAP3] & DMA_ECMD_ECCAP3_ESSENTIAL) ==
 		DMA_ECMD_ECCAP3_ESSENTIAL;
 }
-#endif /* !__PKVM_HYP__ */
 
-extern int dmar_disabled;
+enum dmar_force_on {
+	DMAR_FORCEON_PLATFORM,
+	DMAR_FORCEON_TBOOT
+};
+
+/*
+ * On policies are positive, with more positive value being stronger.
+ * Off policies are negative, with more negative value being stronger.
+ *
+ * 'dmar' here refers to DMA remapping instead of the dmar/iommu unit.
+ *
+ * - DMAR_FORCE_ON:
+ *     force to turn on (e.g. by tboot or platform opt-in).
+ *
+ * - DMAR_ON:
+ *     turn on by build configuration (CONFIG_INTEL_IOMMU_DEFAULT_ON=on)
+ *     or user opts ("intel_iommu=on").
+ *
+ * - DMAR_DEFAULT_OFF
+ *     turn off by build configuration (CONFIG_INTEL_IOMMU_DEFAULT_ON=off).
+ *
+ * - DMAR_USER_OFF
+ *     turn off by user opts ("intel_iommu=off" or "iommu=off").
+ *
+ * - DMAR_FW_OFF
+ *     turn off due to firmware opt-out (DMAR_REMAP_OPT_OUT)
+ *
+ * - '0' is invalid, compared to decide the on/off policy
+ *
+ */
+#define DMAR_FORCE_ON		2
+#define DMAR_ON			1
+#define DMAR_DEFAULT_OFF	-1
+#define DMAR_USER_OFF		-2
+#define DMAR_FW_OFF		-3
+extern int dmar_policy;
+
+static inline bool dmar_policy_on(void)
+{
+	return dmar_policy > 0;
+}
+
+static inline bool dmar_policy_off(void)
+{
+	return dmar_policy < 0;
+}
+
+static inline bool dmar_policy_force_on(void)
+{
+	return dmar_policy == DMAR_FORCE_ON;
+}
+
+bool dmar_can_force_on(enum dmar_force_on force_on);
+
 extern int intel_iommu_enabled;
-#else
-static inline int iommu_calculate_agaw(struct intel_iommu *iommu)
-{
-	return 0;
-}
-static inline int iommu_calculate_max_sagaw(struct intel_iommu *iommu)
-{
-	return 0;
-}
-#define dmar_disabled	(1)
-#define intel_iommu_enabled (0)
-#define intel_iommu_sm (0)
-#endif
+extern int intel_iommu_tboot_noforce;
 
-#ifndef __PKVM_HYP__
 static inline const char *decode_prq_descriptor(char *str, size_t size,
 		u64 dw0, u64 dw1, u64 dw2, u64 dw3)
 {
@@ -1834,6 +1436,5 @@ static inline const char *decode_prq_descriptor(char *str, size_t size,
 
 	return str;
 }
-#endif /* !__PKVM_HYP__ */
 
 #endif

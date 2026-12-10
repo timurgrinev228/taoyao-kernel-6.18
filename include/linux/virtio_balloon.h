@@ -42,6 +42,7 @@ static inline void post_page_relinquish_tlb_inv(void)
 	    virtio_balloon_hyp_ops->post_page_relinquish_tlb_inv)
 		return virtio_balloon_hyp_ops->post_page_relinquish_tlb_inv();
 }
+
 #else	/* !CONFIG_VIRTIO_BALLOON_HYP_OPS */
 
 static inline bool page_relinquish_disallowed(void) { return false; }

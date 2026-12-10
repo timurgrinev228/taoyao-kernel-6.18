@@ -36,7 +36,6 @@ int orangefs_dcache_timeout_msecs = 50;
 int orangefs_getattr_timeout_msecs = 50;
 
 MODULE_LICENSE("GPL");
-MODULE_IMPORT_NS("ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
 MODULE_AUTHOR("ORANGEFS Development Team");
 MODULE_DESCRIPTION("The Linux Kernel VFS interface to ORANGEFS");
 MODULE_PARM_DESC(module_parm_debug_mask, "debugging level (see orangefs-debug.h for values)");
@@ -100,7 +99,7 @@ static int __init orangefs_init(void)
 		goto cleanup_op;
 
 	orangefs_htable_ops_in_progress =
-	    kcalloc(hash_table_size, sizeof(struct list_head), GFP_KERNEL);
+	    kzalloc_objs(struct list_head, hash_table_size);
 	if (!orangefs_htable_ops_in_progress) {
 		ret = -ENOMEM;
 		goto cleanup_inode;

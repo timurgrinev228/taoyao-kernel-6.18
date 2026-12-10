@@ -14,7 +14,8 @@ use crate::{
     fmt,
     prelude::*,
     str::{CStr, CString},
-    types::{ARef, Opaque},
+    sync::aref::ARef,
+    types::Opaque,
 };
 
 /// A reference-counted fwnode_handle.
@@ -126,49 +127,6 @@ impl FwNode {
         Ok(ret as usize)
     }
 
-    /// Returns firmware property `name` string array values in a [`KVec`].
-    pub fn property_read_string_array(&self, name: &CStr) -> Result<KVec<&CStr>> {
-        // SAFETY:
-        // - `self` and `name` are valid by their type invariants.
-        // - Passing a null pointer with `nval == 0` returns the array length.
-        let len = unsafe {
-            bindings::fwnode_property_read_string_array(
-                self.as_raw(),
-                name.as_char_ptr(),
-                ptr::null_mut(),
-                0,
-            )
-        };
-        to_result(len)?;
-        let len = len as usize;
-        if len == 0 {
-            return Ok(KVec::new());
-        }
-
-        let mut ptrs = KVec::with_capacity(len, GFP_KERNEL)?;
-        // SAFETY:
-        // - `self` and `name` are valid by their type invariants.
-        // - `ptrs` has capacity for `len` pointers.
-        let ret = unsafe {
-            bindings::fwnode_property_read_string_array(
-                self.as_raw(),
-                name.as_char_ptr(),
-                ptrs.as_mut_ptr(),
-                len,
-            )
-        };
-        to_result(ret)?;
-        // SAFETY: `ret` elements were initialized (`ret <= len`).
-        unsafe { ptrs.inc_len(ret as usize) };
-
-        let mut res = KVec::with_capacity(ptrs.len(), GFP_KERNEL)?;
-        for ptr in ptrs {
-            // SAFETY: `ptr` is a valid C string for at least the lifetime of `self`.
-            res.push(unsafe { CStr::from_char_ptr(ptr) }, GFP_KERNEL)?;
-        }
-        Ok(res)
-    }
-
     /// Returns firmware property `name` integer array values in a [`KVec`].
     pub fn property_read_array_vec<'fwnode, 'name, T: PropertyInt>(
         &'fwnode self,
@@ -221,11 +179,11 @@ impl FwNode {
     /// # Examples
     ///
     /// ```
-    /// # use kernel::{c_str, device::{Device, property::FwNode}, str::CString};
+    /// # use kernel::{device::{Device, property::FwNode}, str::CString};
     /// fn examples(dev: &Device) -> Result {
     ///     let fwnode = dev.fwnode().ok_or(ENOENT)?;
-    ///     let b: u32 = fwnode.property_read(c_str!("some-number")).required_by(dev)?;
-    ///     if let Some(s) = fwnode.property_read::<CString>(c_str!("some-str")).optional() {
+    ///     let b: u32 = fwnode.property_read(c"some-number").required_by(dev)?;
+    ///     if let Some(s) = fwnode.property_read::<CString>(c"some-str").optional() {
     ///         // ...
     ///     }
     ///     Ok(())
@@ -402,7 +360,7 @@ impl fmt::Debug for FwNodeReferenceArgs {
 }
 
 // SAFETY: Instances of `FwNode` are always reference-counted.
-unsafe impl crate::types::AlwaysRefCounted for FwNode {
+unsafe impl crate::sync::aref::AlwaysRefCounted for FwNode {
     fn inc_ref(&self) {
         // SAFETY: The existence of a shared reference guarantees that the
         // refcount is non-zero.

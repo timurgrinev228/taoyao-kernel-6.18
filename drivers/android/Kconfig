@@ -5,7 +5,6 @@ config ANDROID_BINDER_IPC
 	bool "Android Binder IPC Driver"
 	depends on MMU
 	depends on NET
-	depends on EVENT_TRACING
 	default n
 	help
 	  Binder is used in Android for both communication between processes,
@@ -16,8 +15,8 @@ config ANDROID_BINDER_IPC
 	  between said processes.
 
 config ANDROID_BINDER_IPC_RUST
-	tristate "Rust version of Android Binder IPC Driver"
-	depends on RUST && MMU && NET
+	bool "Rust version of Android Binder IPC Driver"
+	depends on RUST && MMU && NET && !ANDROID_BINDER_IPC
 	help
 	  This enables the Rust implementation of the Binder driver.
 
@@ -120,19 +119,6 @@ config ANDROID_VENDOR_OEM_DATA
 
 	  If even slightly unsure, say Y.
 
-config ANDROID_WRAPFD_KUNIT_TEST
-	tristate "KUnit test for wrapfd driver" if !KUNIT_ALL_TESTS
-	depends on KUNIT
-	depends on ANDROID_WRAPFD
-	default KUNIT_ALL_TESTS
-	help
-	  This builds the wrapfd driver unit test.
-	  Tests the wrapfd driver functionality.
-	  For more information on KUnit and unit tests in general please refer
-	  to the KUnit documentation in Documentation/dev-tools/kunit/.
-
-	  If unsure, say N.
-
-source "drivers/android/wrapfd/Kconfig"
+source "drivers/android/wonder/Kconfig"
 
 endmenu

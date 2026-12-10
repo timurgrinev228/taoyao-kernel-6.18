@@ -26,7 +26,6 @@ use kernel::{
     miscdevice::{MiscDevice, MiscDeviceOptions, MiscDeviceRegistration},
     mm::virt::{flags as vma_flags, VmaNew},
     page::{page_align, PAGE_MASK, PAGE_SIZE},
-    page_size_compat::__page_align,
     prelude::*,
     seq_file::{seq_print, SeqFile},
     sync::{
@@ -99,7 +98,7 @@ module! {
 }
 
 struct AshmemModule {
-    _misc: Pin<KBox<MiscDeviceRegistration<AshmemMisc>>>,
+    _misc: Pin<KBox<MiscDeviceRegistration<Ashmem>>>,
     _toggle_unpin: Pin<KBox<MiscDeviceRegistration<AshmemToggleMisc<AshmemToggleShrinker>>>>,
     _toggle_read: Pin<KBox<MiscDeviceRegistration<AshmemToggleMisc<AshmemToggleRead>>>>,
     _toggle_exec: Pin<KBox<MiscDeviceRegistration<AshmemToggleMisc<AshmemToggleExec>>>>,
@@ -119,12 +118,9 @@ impl kernel::Module for AshmemModule {
         ashmem_range::set_shrinker_enabled(true)?;
 
         let ashmem_miscdevice_registration = KBox::pin_init(
-            MiscDeviceRegistration::register(
-                MiscDeviceOptions {
-                    name: c_str!("ashmem"),
-                },
-                Ok(AshmemMisc),
-            ),
+            MiscDeviceRegistration::register(MiscDeviceOptions {
+                name: c_str!("ashmem"),
+            }),
             GFP_KERNEL,
         )?;
         let ashmem_miscdevice_ptr = ashmem_miscdevice_registration.as_raw();
@@ -149,6 +145,7 @@ struct Ashmem {
     inner: Mutex<AshmemInner>,
 }
 
+#[pin_data]
 struct AshmemInner {
     size: usize,
     prot_mask: usize,
@@ -158,13 +155,11 @@ struct AshmemInner {
     area: Area,
 }
 
-struct AshmemMisc;
-
 #[vtable]
-impl MiscDevice for AshmemMisc {
-    type File = Pin<KBox<Ashmem>>;
+impl MiscDevice for Ashmem {
+    type Ptr = Pin<KBox<Self>>;
 
-    fn open(_: &File, _: &MiscDeviceRegistration<Self>) -> Result<Self::File> {
+    fn open(_: &File, _: &MiscDeviceRegistration<Ashmem>) -> Result<Pin<KBox<Self>>> {
         KBox::try_pin_init(
             try_pin_init! {
                 Ashmem {
@@ -190,7 +185,7 @@ impl MiscDevice for AshmemMisc {
         }
 
         // Requested mapping size larger than object size.
-        if vma.end() - vma.start() > __page_align(asma.size) {
+        if vma.end() - vma.start() > page_align(asma.size).ok_or(EINVAL)? {
             return Err(EINVAL);
         }
 
@@ -247,7 +242,7 @@ impl MiscDevice for AshmemMisc {
         Ok(ret)
     }
 
-    fn read_iter(mut kiocb: Kiocb<'_, Self::File>, iov: &mut IovIterDest<'_>) -> Result<usize> {
+    fn read_iter(mut kiocb: Kiocb<'_, Self::Ptr>, iov: &mut IovIterDest<'_>) -> Result<usize> {
         let me = kiocb.file();
         let asma_file = {
             let asma = me.inner.lock();
@@ -326,7 +321,7 @@ impl MiscDevice for AshmemMisc {
 impl Ashmem {
     fn set_name(&self, reader: UserSliceReader) -> Result<isize> {
         let mut buf = [0u8; ASHMEM_NAME_LEN];
-        let name = reader.strcpy_into_buf(&mut buf)?.as_bytes();
+        let name = reader.strcpy_into_buf(&mut buf)?.to_bytes();
 
         let mut v = KVec::with_capacity(name.len(), GFP_KERNEL)?;
         v.extend_from_slice(name, GFP_KERNEL)?;
@@ -454,7 +449,7 @@ impl Ashmem {
             None => return Err(EINVAL),
         };
 
-        let max_size = page_align(asma.size);
+        let max_size = page_align(asma.size).ok_or(EINVAL)?;
         let remaining = max_size.checked_sub(offset).ok_or(EINVAL)?;
 
         // Per custom, you can pass zero for len to mean "everything onward".
@@ -715,7 +710,7 @@ unsafe fn get_ashmem_area<'a>(file: *mut bindings::file) -> Result<&'a Ashmem, E
     let private = unsafe { (*file).private_data };
     // SAFETY: Since this is an ashmem file, we know the type of the struct and can reference it
     // safely.
-    let ashmem = unsafe { <<AshmemMisc as MiscDevice>::File as ForeignOwnable>::borrow(private) };
+    let ashmem = unsafe { <<Ashmem as MiscDevice>::Ptr as ForeignOwnable>::borrow(private) };
     Ok(ashmem.get_ref())
 }
 

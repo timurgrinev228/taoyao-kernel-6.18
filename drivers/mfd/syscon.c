@@ -20,7 +20,6 @@
 #include <linux/reset.h>
 #include <linux/mfd/syscon.h>
 #include <linux/slab.h>
-#include <trace/hooks/regmap.h>
 
 static DEFINE_MUTEX(syscon_list_lock);
 static LIST_HEAD(syscon_list);
@@ -52,7 +51,7 @@ static struct syscon *of_syscon_register(struct device_node *np, bool check_res)
 
 	WARN_ON(!mutex_is_locked(&syscon_list_lock));
 
-	struct syscon *syscon __free(kfree) = kzalloc(sizeof(*syscon), GFP_KERNEL);
+	struct syscon *syscon __free(kfree) = kzalloc_obj(*syscon);
 	if (!syscon)
 		return ERR_PTR(-ENOMEM);
 
@@ -147,7 +146,6 @@ static struct syscon *of_syscon_register(struct device_node *np, bool check_res)
 			goto err_reset;
 	}
 
-	trace_android_vh_regmap_update(&syscon_config, regmap);
 	syscon->regmap = regmap;
 	syscon->np = np;
 
@@ -185,7 +183,7 @@ static struct regmap *device_node_get_regmap(struct device_node *np,
 		if (create_regmap)
 			syscon = of_syscon_register(np, check_res);
 		else
-			syscon = ERR_PTR(-EINVAL);
+			syscon = ERR_PTR(-EPROBE_DEFER);
 	}
 	mutex_unlock(&syscon_list_lock);
 
@@ -214,7 +212,7 @@ int of_syscon_register_regmap(struct device_node *np, struct regmap *regmap)
 	if (!np || !regmap)
 		return -EINVAL;
 
-	syscon = kzalloc(sizeof(*syscon), GFP_KERNEL);
+	syscon = kzalloc_obj(*syscon);
 	if (!syscon)
 		return -ENOMEM;
 

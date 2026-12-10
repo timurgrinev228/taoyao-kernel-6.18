@@ -46,8 +46,6 @@
 #include "scsi_logging.h"
 #include "scsi_transport_api.h"
 
-#include "../block/blk-mq-debugfs.h"
-
 #include <trace/events/scsi.h>
 
 #include <linux/unaligned.h>
@@ -75,6 +73,26 @@ void scsi_eh_wakeup(struct Scsi_Host *shost, unsigned int busy)
 	}
 }
 
+void scsi_rcu_eh_wakeup(struct work_struct *work)
+{
+	struct Scsi_Host *shost = container_of(work, struct Scsi_Host, eh_work);
+	unsigned long flags;
+	unsigned int busy;
+
+	/*
+	 * Ensure any running scsi_dec_host_busy has completed its rcu section
+	 * so changes to host state and host_eh_scheduled are visible to all
+	 * future calls of scsi_dec_host_busy
+	 */
+	synchronize_rcu();
+
+	busy = scsi_host_busy(shost);
+
+	spin_lock_irqsave(shost->host_lock, flags);
+	scsi_eh_wakeup(shost, busy);
+	spin_unlock_irqrestore(shost->host_lock, flags);
+}
+
 /**
  * scsi_schedule_eh - schedule EH for SCSI host
  * @shost:	SCSI host to invoke error handling on.
@@ -90,7 +108,7 @@ void scsi_schedule_eh(struct Scsi_Host *shost)
 	if (scsi_host_set_state(shost, SHOST_RECOVERY) == 0 ||
 	    scsi_host_set_state(shost, SHOST_CANCEL_RECOVERY) == 0) {
 		shost->host_eh_scheduled++;
-		scsi_eh_wakeup(shost, scsi_host_busy(shost));
+		queue_work(shost->tmf_work_q, &shost->eh_work);
 	}
 
 	spin_unlock_irqrestore(shost->host_lock, flags);
@@ -724,39 +742,6 @@ enum scsi_disposition scsi_check_sense(struct scsi_cmnd *scmd)
 		fallthrough;
 
 	case ILLEGAL_REQUEST:
-		/*
-		 * Unaligned write command. This may indicate that zoned writes
-		 * have been received by the device in the wrong order. If write
-		 * pipelining is enabled, retry.
-		 */
-		if (sshdr.asc == 0x21 && sshdr.ascq == 0x04 &&
-		    blk_pipeline_zwr(req->q) &&
-		    blk_rq_is_seq_zoned_write(req) &&
-		    scsi_cmd_retry_allowed(scmd)) {
-			char rq_info[256];
-			struct seq_file m = {
-				.buf = rq_info,
-				.size = ARRAY_SIZE(rq_info),
-			};
-
-#ifdef CONFIG_BLK_DEBUG_FS
-			__blk_mq_debugfs_rq_show(&m, req);
-#else
-			seq_puts(&m, "(debugfs is disabled)");
-#endif
-
-			sdev_printk(
-				KERN_WARNING, scmd->device,
-				"Retrying unaligned write for zone %u; offset %llu; zone offset %llu; I/O scheduler %s; rq %.*s.\n",
-				disk_zone_no(req->q->disk, blk_rq_pos(req)),
-				blk_rq_pos(req),
-				bdev_offset_from_zone_start(req->q->disk->part0,
-							    blk_rq_pos(req)),
-				req->q->elevator ? "(set)" : "(none)",
-				(int)m.count, rq_info);
-			return NEEDS_RETRY;
-		}
-
 		if (sshdr.asc == 0x20 || /* Invalid command operation code */
 		    sshdr.asc == 0x21 || /* Logical block address out of range */
 		    sshdr.asc == 0x22 || /* Invalid function */
@@ -792,6 +777,9 @@ static void scsi_handle_queue_ramp_up(struct scsi_device *sdev)
 {
 	const struct scsi_host_template *sht = sdev->host->hostt;
 	struct scsi_device *tmp_sdev;
+
+	if (!sdev->budget_map.map)
+		return;
 
 	if (!sht->track_queue_depth ||
 	    sdev->queue_depth >= sdev->max_queue_depth)
@@ -2150,7 +2138,8 @@ maybe_retry:
 }
 
 static enum rq_end_io_ret eh_lock_door_done(struct request *req,
-					    blk_status_t status)
+					    blk_status_t status,
+					    const struct io_comp_batch *iob)
 {
 	blk_mq_free_request(req);
 	return RQ_END_IO_NONE;
@@ -2172,7 +2161,7 @@ static void scsi_eh_lock_door(struct scsi_device *sdev)
 	struct scsi_cmnd *scmd;
 	struct request *req;
 
-	req = scsi_alloc_request(sdev->request_queue, REQ_OP_DRV_IN, 0);
+	req = scsi_alloc_request(sdev->request_queue, REQ_OP_DRV_IN, BLK_MQ_REQ_NOWAIT);
 	if (IS_ERR(req))
 		return;
 	scmd = blk_mq_rq_to_pdu(req);
@@ -2415,7 +2404,7 @@ int scsi_error_handler(void *data)
 		 * what we need to do to get it up and online again (if we can).
 		 * If we fail, we end up taking the thing offline.
 		 */
-		eh_noresume = shost->eh_noresume;
+		eh_noresume = READ_ONCE(shost->eh_noresume);
 		if (!eh_noresume && scsi_autopm_get_host(shost) != 0) {
 			SCSI_LOG_ERROR_RECOVERY(1,
 				shost_printk(KERN_ERR, shost,

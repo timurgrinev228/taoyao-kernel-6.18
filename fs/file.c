@@ -23,7 +23,6 @@
 #include <linux/file_ref.h>
 #include <net/sock.h>
 #include <linux/init_task.h>
-#include <linux/dma-buf.h>
 
 #include "internal.h"
 
@@ -201,7 +200,7 @@ static struct fdtable *alloc_fdtable(unsigned int slots_wanted)
 	/*
 	 * Check if the allocation size would exceed INT_MAX. kvmalloc_array()
 	 * and kvmalloc() will warn if the allocation size is greater than
-	 * INT_MAX, as filp_cachep objects are not __GFP_NOWARN.
+	 * INT_MAX, as filp_cache objects are not __GFP_NOWARN.
 	 *
 	 * This can happen when sysctl_nr_open is set to a very high value and
 	 * a process tries to use a file descriptor near that limit. For example,
@@ -213,11 +212,11 @@ static struct fdtable *alloc_fdtable(unsigned int slots_wanted)
 	if (unlikely(nr > INT_MAX / sizeof(struct file *)))
 		return ERR_PTR(-EMFILE);
 
-	fdt = kmalloc(sizeof(struct fdtable), GFP_KERNEL_ACCOUNT);
+	fdt = kmalloc_obj(struct fdtable, GFP_KERNEL_ACCOUNT);
 	if (!fdt)
 		goto out;
 	fdt->max_fds = nr;
-	data = kvmalloc_array(nr, sizeof(struct file *), GFP_KERNEL_ACCOUNT);
+	data = kvmalloc_objs(struct file *, nr, GFP_KERNEL_ACCOUNT);
 	if (!data)
 		goto out_fdt;
 	fdt->fd = data;
@@ -404,7 +403,6 @@ struct files_struct *dup_fd(struct files_struct *oldf, struct fd_range *punch_ho
 	new_fdt->open_fds = newf->open_fds_init;
 	new_fdt->full_fds_bits = newf->full_fds_bits_init;
 	new_fdt->fd = &newf->fd_array[0];
-	newf->dmabuf_info = NULL;
 
 	spin_lock(&oldf->file_lock);
 	old_fdt = files_fdtable(oldf);
@@ -493,9 +491,6 @@ static struct fdtable *close_files(struct files_struct * files)
 			if (set & 1) {
 				struct file *file = fdt->fd[i];
 				if (file) {
-					if (is_dma_buf_file(file))
-						dma_buf_unaccount_task(file->private_data,
-								       files->dmabuf_info);
 					filp_close(file, files);
 					cond_resched();
 				}
@@ -516,7 +511,6 @@ void put_files_struct(struct files_struct *files)
 		/* free the arrays if they are not embedded */
 		if (fdt != &files->fdtab)
 			__free_fdtable(fdt);
-		put_dmabuf_info(files->dmabuf_info);
 		kmem_cache_free(files_cachep, files);
 	}
 }
@@ -550,24 +544,23 @@ struct files_struct init_files = {
 static unsigned int find_next_fd(struct fdtable *fdt, unsigned int start)
 {
 	unsigned int maxfd = fdt->max_fds; /* always multiple of BITS_PER_LONG */
-	unsigned int maxbit = maxfd / BITS_PER_LONG;
-	unsigned int bitbit = start / BITS_PER_LONG;
+	unsigned int max_fds_words = maxfd / BITS_PER_LONG;
+	unsigned int fds_word_idx = start / BITS_PER_LONG;
 	unsigned int bit;
 
 	/*
 	 * Try to avoid looking at the second level bitmap
 	 */
-	bit = find_next_zero_bit(&fdt->open_fds[bitbit], BITS_PER_LONG,
+	bit = find_next_zero_bit(&fdt->open_fds[fds_word_idx], BITS_PER_LONG,
 				 start & (BITS_PER_LONG - 1));
 	if (bit < BITS_PER_LONG)
-		return bit + bitbit * BITS_PER_LONG;
+		return bit + (fds_word_idx * BITS_PER_LONG);
 
-	bitbit = find_next_zero_bit(fdt->full_fds_bits, maxbit, bitbit) * BITS_PER_LONG;
-	if (bitbit >= maxfd)
+	bit = BITS_PER_LONG *
+		find_next_zero_bit(fdt->full_fds_bits, max_fds_words, fds_word_idx + 1);
+	if (bit >= maxfd)
 		return maxfd;
-	if (bitbit > start)
-		start = bitbit;
-	return find_next_zero_bit(fdt->open_fds, maxfd, start);
+	return find_next_zero_bit(fdt->open_fds, maxfd, bit);
 }
 
 /*
@@ -647,6 +640,34 @@ void put_unused_fd(unsigned int fd)
 
 EXPORT_SYMBOL(put_unused_fd);
 
+/*
+ * Install a file pointer in the fd array while it is being resized.
+ *
+ * We need to make sure our update to the array does not get lost as the resizing
+ * thread can be copying the content as we modify it.
+ *
+ * We have two ways to do it:
+ * - go off CPU waiting for resize_in_progress to clear
+ * - take the spin lock
+ *
+ * The latter is trivial to implement and saves us from having to might_sleep()
+ * for debugging purposes.
+ *
+ * This is moved out of line from fd_install() to convince gcc to optimize that
+ * routine better.
+ */
+static void noinline fd_install_slowpath(unsigned int fd, struct file *file)
+{
+	struct files_struct *files = current->files;
+	struct fdtable *fdt;
+
+	spin_lock(&files->file_lock);
+	fdt = files_fdtable(files);
+	VFS_BUG_ON(rcu_access_pointer(fdt->fd[fd]) != NULL);
+	rcu_assign_pointer(fdt->fd[fd], file);
+	spin_unlock(&files->file_lock);
+}
+
 /**
  * fd_install - install a file pointer in the fd array
  * @fd: file descriptor to install the file in
@@ -663,23 +684,10 @@ void fd_install(unsigned int fd, struct file *file)
 	if (WARN_ON_ONCE(unlikely(file->f_mode & FMODE_BACKING)))
 		return;
 
-	if (is_dma_buf_file(file)) {
-		int err = dma_buf_account_task(file->private_data, files->dmabuf_info);
-
-		if (err)
-			pr_err("dmabuf accounting failed during %s operation, err %d\n",
-			       __func__, err);
-	}
-
 	rcu_read_lock_sched();
-
 	if (unlikely(files->resize_in_progress)) {
 		rcu_read_unlock_sched();
-		spin_lock(&files->file_lock);
-		fdt = files_fdtable(files);
-		VFS_BUG_ON(rcu_access_pointer(fdt->fd[fd]) != NULL);
-		rcu_assign_pointer(fdt->fd[fd], file);
-		spin_unlock(&files->file_lock);
+		fd_install_slowpath(fd, file);
 		return;
 	}
 	/* coupled with smp_wmb() in expand_fdtable() */
@@ -691,77 +699,6 @@ void fd_install(unsigned int fd, struct file *file)
 }
 
 EXPORT_SYMBOL(fd_install);
-
-/**
- * fd_uninstall - undo fd_install() of @file at @fd, keeping @fd reserved
- * @fd: file descriptor to uninstall
- * @file: file that @fd must currently map to
- *
- * If @fd maps to @file in current->files, clear the descriptor table slot to NULL while leaving
- * @fd's bit set in open_fds. This leaves @fd in the same state as after get_unused_fd_flags(): the
- * descriptor remains reserved with no file association, and the descriptor table's reference to
- * @file is transferred to the caller. Task dmabuf accounting is left as is. @fd must later be
- * either restored with fd_reinstall() or released with put_uninstalled_fd().
- *
- * Return: true if @fd mapped to @file and was uninstalled, false otherwise.
- */
-bool fd_uninstall(unsigned int fd, struct file *file)
-{
-	struct files_struct *files = current->files;
-	bool uninstalled = false;
-
-	spin_lock(&files->file_lock);
-	if (files_lookup_fd_locked(files, fd) == file) {
-		struct fdtable *fdt = files_fdtable(files);
-
-		rcu_assign_pointer(fdt->fd[array_index_nospec(fd, fdt->max_fds)], NULL);
-		uninstalled = true;
-	}
-	spin_unlock(&files->file_lock);
-
-	return uninstalled;
-}
-
-/**
- * fd_reinstall - undo fd_uninstall()
- * @fd: file descriptor uninstalled by fd_uninstall()
- * @file: file that @fd mapped to
- *
- * Map @fd to @file again, handing the reference to @file back to the descriptor table.
- */
-void fd_reinstall(unsigned int fd, struct file *file)
-{
-	struct files_struct *files = current->files;
-	struct fdtable *fdt;
-
-	spin_lock(&files->file_lock);
-	fdt = files_fdtable(files);
-	WARN_ON_ONCE(rcu_access_pointer(fdt->fd[fd]));
-	rcu_assign_pointer(fdt->fd[fd], file);
-	spin_unlock(&files->file_lock);
-}
-
-/**
- * put_uninstalled_fd - finish closing a file descriptor uninstalled by fd_uninstall()
- * @fd: file descriptor uninstalled by fd_uninstall()
- * @file: file that @fd mapped to
- *
- * Release @fd and, if @file is a dmabuf, remove its accounting from the task. The caller still
- * owns the reference to @file that fd_uninstall() transferred to it.
- */
-void put_uninstalled_fd(unsigned int fd, struct file *file)
-{
-	struct files_struct *files = current->files;
-	struct fdtable *fdt;
-
-	spin_lock(&files->file_lock);
-	fdt = files_fdtable(files);
-	WARN_ON_ONCE(rcu_access_pointer(fdt->fd[fd]));
-	if (!WARN_ON_ONCE(!file) && is_dma_buf_file(file))
-		dma_buf_unaccount_task(file->private_data, files->dmabuf_info);
-	__put_unused_fd(files, fd);
-	spin_unlock(&files->file_lock);
-}
 
 /**
  * file_close_fd_locked - return file associated with fd
@@ -787,8 +724,6 @@ struct file *file_close_fd_locked(struct files_struct *files, unsigned fd)
 	fd = array_index_nospec(fd, fdt->max_fds);
 	file = rcu_dereference_raw(fdt->fd[fd]);
 	if (file) {
-		if (is_dma_buf_file(file))
-			dma_buf_unaccount_task(file->private_data, files->dmabuf_info);
 		rcu_assign_pointer(fdt->fd[fd], NULL);
 		__put_unused_fd(files, fd);
 	}
@@ -808,7 +743,7 @@ int close_fd(unsigned fd)
 
 	return filp_close(file, files);
 }
-EXPORT_SYMBOL_NS(close_fd, "ANDROID_GKI_VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver");
+EXPORT_SYMBOL(close_fd);
 
 /**
  * last_fd - return last valid index into fd table
@@ -841,23 +776,29 @@ static inline void __range_close(struct files_struct *files, unsigned int fd,
 				 unsigned int max_fd)
 {
 	struct file *file;
+	struct fdtable *fdt;
 	unsigned n;
 
 	spin_lock(&files->file_lock);
-	n = last_fd(files_fdtable(files));
+	fdt = files_fdtable(files);
+	n = last_fd(fdt);
 	max_fd = min(max_fd, n);
 
-	for (; fd <= max_fd; fd++) {
+	for (fd = find_next_bit(fdt->open_fds, max_fd + 1, fd);
+	     fd <= max_fd;
+	     fd = find_next_bit(fdt->open_fds, max_fd + 1, fd + 1)) {
 		file = file_close_fd_locked(files, fd);
 		if (file) {
 			spin_unlock(&files->file_lock);
 			filp_close(file, files);
 			cond_resched();
 			spin_lock(&files->file_lock);
+			fdt = files_fdtable(files);
 		} else if (need_resched()) {
 			spin_unlock(&files->file_lock);
 			cond_resched();
 			spin_lock(&files->file_lock);
+			fdt = files_fdtable(files);
 		}
 	}
 	spin_unlock(&files->file_lock);
@@ -888,7 +829,6 @@ SYSCALL_DEFINE3(close_range, unsigned int, fd, unsigned int, max_fd,
 
 	if ((flags & CLOSE_RANGE_UNSHARE) && atomic_read(&cur_fds->count) > 1) {
 		struct fd_range range = {fd, max_fd}, *punch_hole = &range;
-		struct task_dma_buf_info *dmabuf_info;
 
 		/*
 		 * If the caller requested all fds to be made cloexec we always
@@ -901,18 +841,6 @@ SYSCALL_DEFINE3(close_range, unsigned int, fd, unsigned int, max_fd,
 		fds = dup_fd(cur_fds, punch_hole);
 		if (IS_ERR(fds))
 			return PTR_ERR(fds);
-
-		/*
-		 * This is a new partial sharing relationship, since we have a new files_struct.
-		 * Since partial sharing is not supported for dmabuf accounting, we need to remove
-		 * the accounting info from the task. Leave the cur_fds->dmabuf_info so any existing
-		 * accounting can be unaccounted properly.
-		 */
-		task_lock(current);
-		dmabuf_info = current->dmabuf_info;
-		current->dmabuf_info = NULL;
-		task_unlock(current);
-		put_dmabuf_info(dmabuf_info);
 		/*
 		 * We used to share our file descriptor table, and have now
 		 * created a private one, make sure we're using it below.
@@ -958,7 +886,6 @@ struct file *file_close_fd(unsigned int fd)
 
 	return file;
 }
-EXPORT_SYMBOL_GPL(file_close_fd);
 
 void do_close_on_exec(struct files_struct *files)
 {
@@ -987,8 +914,6 @@ void do_close_on_exec(struct files_struct *files)
 			rcu_assign_pointer(fdt->fd[fd], NULL);
 			__put_unused_fd(files, fd);
 			spin_unlock(&files->file_lock);
-			if (is_dma_buf_file(file))
-				dma_buf_unaccount_task(file->private_data, files->dmabuf_info);
 			filp_close(file, files);
 			cond_resched();
 			spin_lock(&files->file_lock);
@@ -1208,7 +1133,6 @@ struct file *fget_task(struct task_struct *task, unsigned int fd)
 
 struct file *fget_task_next(struct task_struct *task, unsigned int *ret_fd)
 {
-	/* Must be called with rcu_read_lock held */
 	struct files_struct *files;
 	unsigned int fd = *ret_fd;
 	struct file *file = NULL;
@@ -1372,27 +1296,6 @@ __releases(&files->file_lock)
 	struct file *tofree;
 	struct fdtable *fdt;
 
-	get_file(file);
-
-	/*
-	 * Must be done before the dup and the file_lock is dropped at the end of the function to
-	 * avoid a race with close(fd) from another thread, but we can't allocate while atomic, so
-	 * account up-front and rollback upon error.
-	 */
-	if (is_dma_buf_file(file)) {
-		int err;
-
-		spin_unlock(&files->file_lock);
-		err = dma_buf_account_task(file->private_data, files->dmabuf_info);
-		if (err) {
-			pr_err("dmabuf accounting failed during %s operation, err %d\n", __func__,
-			       err);
-			fput(file);
-			return err;
-		}
-		spin_lock(&files->file_lock);
-	}
-
 	/*
 	 * dup2() is expected to close the file installed in the target fd slot
 	 * (if any). However, userspace hand-picking a fd may be racing against
@@ -1424,23 +1327,18 @@ __releases(&files->file_lock)
 	tofree = rcu_dereference_raw(fdt->fd[fd]);
 	if (!tofree && fd_is_open(fd, fdt))
 		goto Ebusy;
+	get_file(file);
 	rcu_assign_pointer(fdt->fd[fd], file);
 	__set_open_fd(fd, fdt, flags & O_CLOEXEC);
 	spin_unlock(&files->file_lock);
 
-	if (tofree) {
-		if (is_dma_buf_file(tofree))
-			dma_buf_unaccount_task(tofree->private_data, files->dmabuf_info);
+	if (tofree)
 		filp_close(tofree, files);
-	}
 
 	return fd;
 
 Ebusy:
 	spin_unlock(&files->file_lock);
-	if (is_dma_buf_file(file))
-		dma_buf_unaccount_task(file->private_data, files->dmabuf_info);
-	fput(file);
 	return -EBUSY;
 }
 
@@ -1486,28 +1384,25 @@ out_unlock:
  */
 int receive_fd(struct file *file, int __user *ufd, unsigned int o_flags)
 {
-	int new_fd;
 	int error;
 
 	error = security_file_receive(file);
 	if (error)
 		return error;
 
-	new_fd = get_unused_fd_flags(o_flags);
-	if (new_fd < 0)
-		return new_fd;
+	FD_PREPARE(fdf, o_flags, file);
+	if (fdf.err)
+		return fdf.err;
+	get_file(file);
 
 	if (ufd) {
-		error = put_user(new_fd, ufd);
-		if (error) {
-			put_unused_fd(new_fd);
+		error = put_user(fd_prepare_fd(fdf), ufd);
+		if (error)
 			return error;
-		}
 	}
 
-	fd_install(new_fd, get_file(file));
-	__receive_sock(file);
-	return new_fd;
+	__receive_sock(fd_prepare_file(fdf));
+	return fd_publish(fdf);
 }
 EXPORT_SYMBOL_GPL(receive_fd);
 

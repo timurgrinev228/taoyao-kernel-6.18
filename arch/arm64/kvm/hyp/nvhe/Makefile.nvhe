@@ -15,7 +15,7 @@ ccflags-y += -fno-stack-protector	\
 	     $(DISABLE_KSTACK_ERASE)
 
 ifeq ($(CONFIG_PKVM_FTRACE), y)
-ccflags-y += -fpatchable-function-entry=3
+ccflags-y += -fpatchable-function-entry=2
 endif
 
 HYPREL := $(objtree)/arch/arm64/tools/gen-hyprel
@@ -33,6 +33,7 @@ targets += $(hyp-obj) kvm_nvhe.tmp.o kvm_nvhe.rel.o hyp.lds hyp-reloc.S hyp-relo
 #    avoids file name clashes for files shared with VHE.
 $(obj)/%.nvhe.o: $(obj)/%.c FORCE
 	$(call if_changed_rule,cc_o_c)
+	$(call cmd,force_checksrc)
 $(obj)/%.nvhe.o: $(obj)/%.S FORCE
 	$(call if_changed_rule,as_o_S)
 

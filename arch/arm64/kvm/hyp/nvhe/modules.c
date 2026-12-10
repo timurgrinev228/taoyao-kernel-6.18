@@ -4,19 +4,18 @@
  */
 #include <asm/kvm_host.h>
 #include <asm/kvm_pkvm_module.h>
-#include <asm/kvm_hypevents.h>
 #include <asm/module.h>
 
 #include <nvhe/alloc.h>
 #include <nvhe/arm-smccc.h>
+#include <nvhe/iommu.h>
 #include <nvhe/mem_protect.h>
 #include <nvhe/modules.h>
 #include <nvhe/mm.h>
 #include <nvhe/serial.h>
 #include <nvhe/spinlock.h>
-#include <nvhe/trace.h>
+#include <nvhe/trace/trace.h>
 #include <nvhe/trap_handler.h>
-#include <nvhe/iommu.h>
 
 static void *__pkvm_module_memcpy(void *to, const void *from, size_t count)
 {
@@ -98,35 +97,12 @@ static int __pkvm_module_host_donate_hyp(u64 pfn, u64 nr_pages)
 	return ___pkvm_host_donate_hyp(pfn, nr_pages, true);
 }
 
-static void tracing_mod_hyp_printk(u16 fmt_id, u64 a, u64 b, u64 c, u64 d)
-{
-#ifdef CONFIG_TRACING
-	struct trace_hyp_format___hyp_printk *entry;
-	size_t length = sizeof(*entry);
-
-	if (!atomic_read(&__hyp_printk_enabled))
-		return;
-
-	entry = tracing_reserve_entry(length);
-	if (!entry)
-		return;
-	entry->hdr.id = hyp_event_id___hyp_printk.id;
-	entry->fmt_id = fmt_id;
-	entry->a = a;
-	entry->b = b;
-	entry->c = c;
-	entry->d = d;
-	tracing_commit_entry();
-#endif
-}
-
 #define MAX_MOD_HANDLERS 16
 
 enum mod_handler_type {
 	HOST_FAULT_HANDLER = 0,
 	HOST_SMC_HANDLER,
 	GUEST_SMC_HANDLER,
-	GUEST_ACCEPT_MODULE_OWNED_HANDLER,
 	NUM_MOD_HANDLER_TYPES,
 };
 
@@ -178,12 +154,6 @@ static int __register_guest_smc_handler(enum pkvm_smc_handler_ret (*cb)(struct a
 						   pkvm_handle_t handle))
 {
 	return mod_handler_register(GUEST_SMC_HANDLER, cb);
-}
-
-static int __register_guest_accept_module_owned_handler(int (*cb)(u64 phys, u64 ipa, u64 size,
-								  pkvm_handle_t handle))
-{
-	return mod_handler_register(GUEST_ACCEPT_MODULE_OWNED_HANDLER, cb);
 }
 
 bool module_handle_host_perm_fault(struct user_pt_regs *regs, u64 esr, u64 addr)
@@ -271,17 +241,27 @@ u64 module_get_guest_trng_rng(u64 *entropy, int nbits)
 	return ops->trng_rnd64(entropy, nbits);
 }
 
-int module_guest_accept_module_owned_share(u64 phys, u64 ipa, u64 size, struct pkvm_hyp_vm *vm)
+static void tracing_mod_hyp_printk(u16 fmt_id, int nr_args, u64 *args)
 {
-	int (*cb)(u64 phys, u64 ipa, u64 size, pkvm_handle_t handle);
+#ifdef CONFIG_NVHE_EL2_TRACING
+	struct remote_event_format_hyp_printk *entry;
 	int i;
 
-	for_each_mod_handler(GUEST_ACCEPT_MODULE_OWNED_HANDLER, cb, i) {
-		if (!cb(phys, ipa, size, vm->kvm.arch.pkvm.handle))
-			return 0;
-	}
+	if (!atomic_read(&hyp_event_id_hyp_printk.enabled))
+		return;
 
-	return -EPERM;
+	entry = tracing_reserve_entry(struct_size(entry, args, nr_args));
+	if (!entry)
+		return;
+
+	entry->hdr.id = hyp_event_id_hyp_printk.id;
+	entry->fmt_id = fmt_id;
+
+	for (i = 0; i < nr_args; i++)
+		entry->args[i] = args[i];
+
+	tracing_commit_entry();
+#endif
 }
 
 const struct pkvm_module_ops module_ops = {
@@ -321,34 +301,26 @@ const struct pkvm_module_ops module_ops = {
 	.unpin_shared_mem = hyp_unpin_shared_mem,
 	.memcpy = __pkvm_module_memcpy,
 	.memset = __pkvm_module_memset,
+	.hyp_smp_processor_id = __hyp_smp_processor_id,
+	.register_guest_trng_ops = __register_guest_trng_ops,
+	.arm_smccc_1_2_smc = nvhe_arm_smccc_1_2_smc,
 	.tracing_reserve_entry = tracing_reserve_entry,
 	.tracing_commit_entry = tracing_commit_entry,
 	.tracing_mod_hyp_printk = tracing_mod_hyp_printk,
-	.hyp_smp_processor_id = __hyp_smp_processor_id,
-	.iommu_donate_pages = kvm_iommu_donate_pages,
-	.iommu_reclaim_pages = kvm_iommu_reclaim_pages,
-	.iommu_donate_pages_atomic = kvm_iommu_donate_pages_atomic,
-	.iommu_reclaim_pages_atomic = kvm_iommu_reclaim_pages_atomic,
-	.get_time = pkvm_time_get,
+	.iommu_alloc_pages_atomic = pkvm_iommu_alloc_pages_atomic,
+	.iommu_free_pages_atomic = pkvm_iommu_free_pages_atomic,
+	.iommu_alloc_pages = pkvm_iommu_alloc_pages,
+	.iommu_free_pages = pkvm_iommu_free_pages,
 	.host_donate_hyp_prot = ___pkvm_host_donate_hyp_prot,
-#ifdef CONFIG_LIST_HARDENED
-	.list_add_valid_or_report = __list_add_valid_or_report,
-	.list_del_entry_valid_or_report = __list_del_entry_valid_or_report,
-#endif
+	.host_donate_hyp_mmio = __pkvm_host_donate_hyp_mmio,
+	.hyp_donate_host_mmio = __pkvm_hyp_donate_host_mmio,
+	.request_hyp_alloc = pkvm_iommu_request_hyp_alloc,
 	.hyp_alloc = hyp_alloc,
 	.hyp_free = hyp_free,
-	.iommu_iotlb_gather_add_page = kvm_iommu_iotlb_gather_add_page,
-	.pkvm_use_dma = iommu_pkvm_use_dma,
-	.pkvm_unuse_dma = iommu_pkvm_unuse_dma,
+	.iommu_iotlb_gather_add_page = pkvm_iommu_iotlb_gather_add_page,
+	.host_use_dma = __pkvm_host_use_dma,
+	.host_unuse_dma = __pkvm_host_unuse_dma,
 	.init_hvc_pd = pkvm_init_hvc_pd,
-	.device_register_ops = pkvm_device_register_ops,
-	.iommu_register_pviommu_drv = kvm_iommu_register_pviommu_drv,
-	.register_guest_trng_ops = __register_guest_trng_ops,
-	.guest_accept_module_prot_page = __pkvm_accept_module_prot_page,
-	.register_guest_accept_module_owned_handler = __register_guest_accept_module_owned_handler,
-	.arm_smccc_1_2_smc = nvhe_arm_smccc_1_2_smc,
-	.request_hyp_alloc = kvm_iommu_request_hyp_alloc,
-	.host_stage2_set_owned = module_set_host_page_owned,
 };
 
 static void *pkvm_module_hyp_va(struct pkvm_el2_module *mod, void *kern_va)

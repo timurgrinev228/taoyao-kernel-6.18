@@ -108,24 +108,6 @@ static const struct regulator_ops pm8008_regulator_ops = {
 	.is_enabled		= regulator_is_enabled_regmap,
 };
 
-/*
- * Optional per-board LDO headroom, as in the msm-5.4 "qcom,pm8008-regulator"
- * binding: the supply rail is raised to the LDO voltage plus this dropout.
- * Without the property the table default is kept.
- */
-static int pm8008_regulator_of_parse(struct device_node *np,
-				     const struct regulator_desc *desc,
-				     struct regulator_config *config)
-{
-	struct pm8008_regulator *preg = config->driver_data;
-	u32 uV;
-
-	if (!of_property_read_u32(np, "qcom,min-dropout-voltage", &uV))
-		preg->desc.min_dropout_uV = uV;
-
-	return 0;
-}
-
 static int pm8008_regulator_probe(struct platform_device *pdev)
 {
 	const struct pm8008_regulator_data *data;
@@ -158,7 +140,6 @@ static int pm8008_regulator_probe(struct platform_device *pdev)
 		desc->supply_name = data->supply_name;
 		desc->of_match = data->name;
 		desc->regulators_node = of_match_ptr("regulators");
-		desc->of_parse_cb = pm8008_regulator_of_parse;
 		desc->ops = &pm8008_regulator_ops;
 		desc->type = REGULATOR_VOLTAGE;
 		desc->owner = THIS_MODULE;
@@ -199,7 +180,7 @@ static int pm8008_regulator_probe(struct platform_device *pdev)
 }
 
 static const struct platform_device_id pm8008_regulator_id_table[] = {
-	{ "pm8008-regulator" },
+	{ .name = "pm8008-regulator" },
 	{ }
 };
 MODULE_DEVICE_TABLE(platform, pm8008_regulator_id_table);

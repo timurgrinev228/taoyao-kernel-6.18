@@ -424,21 +424,6 @@ static int handle_trap_exceptions(struct kvm_vcpu *vcpu)
 	int handled;
 
 	/*
-	 * If we run a non-protected VM when protection is enabled
-	 * system-wide, resync the state from the hypervisor and mark
-	 * it as dirty on the host side if it wasn't dirty already
-	 * (which could happen if preemption has taken place).
-	 */
-	if (is_protected_kvm_enabled() && !kvm_vm_is_protected(vcpu->kvm)) {
-		preempt_disable();
-		if (!(vcpu_get_flag(vcpu, PKVM_HOST_STATE_DIRTY))) {
-			kvm_call_hyp_nvhe(__pkvm_vcpu_sync_state);
-			vcpu_set_flag(vcpu, PKVM_HOST_STATE_DIRTY);
-		}
-		preempt_enable();
-	}
-
-	/*
 	 * See ARM ARM B1.14.1: "Hyp traps on instructions
 	 * that fail their condition code check"
 	 */
@@ -453,89 +438,6 @@ static int handle_trap_exceptions(struct kvm_vcpu *vcpu)
 	}
 
 	return handled;
-}
-
-static int handle_hyp_req_mem(struct kvm_vcpu *vcpu, struct kvm_hyp_req *req)
-{
-	unsigned long nr_pages;
-	struct kvm *kvm;
-	int ret;
-
-	if (!vcpu)
-		return -EINVAL;
-
-	kvm = vcpu->kvm;
-
-	switch (req->memcache.dest) {
-	case REQ_MEM_DEST_VCPU_MEMCACHE:
-		nr_pages = vcpu->arch.stage2_mc.nr_pages;
-		ret = topup_hyp_memcache(&vcpu->arch.stage2_mc,
-					 req->memcache.nr_pages, 0);
-		nr_pages = vcpu->arch.stage2_mc.nr_pages - nr_pages;
-		atomic64_add(nr_pages << PAGE_SHIFT, &kvm->stat.protected_hyp_mem);
-
-		return ret;
-	case REQ_MEM_DEST_HYP_IOMMU:
-		return kvm_iommu_guest_alloc_mc(&vcpu->arch.iommu_mc,
-						req->memcache.sz_alloc, req->memcache.nr_pages);
-	};
-
-	pr_warn("Unknown kvm_hyp_req mem dest: %d\n", req->memcache.dest);
-	return -EINVAL;
-}
-
-int handle_hyp_req(struct kvm_vcpu *vcpu, struct kvm_hyp_req *req, void *arg)
-{
-	trace_kvm_handle_hyp_req(vcpu, req);
-
-	switch (req->type) {
-	case KVM_HYP_REQ_TYPE_HYP_ALLOC:
-		return __pkvm_topup_hyp_alloc(req->mem.nr_pages);
-
-	case KVM_HYP_REQ_TYPE_MEM_IOMMU:
-		return __pkvm_topup_hyp_iommu(1, req->mem.nr_pages << PAGE_SHIFT,
-					      (gfp_t)(uintptr_t)arg);
-
-	case KVM_HYP_REQ_TYPE_MEM:
-		return handle_hyp_req_mem(vcpu, req);
-
-	case KVM_HYP_REQ_TYPE_MAP:
-		if (!vcpu)
-			return -EINVAL;
-		return pkvm_mem_abort_range(vcpu, req->map.guest_ipa, req->map.size);
-
-	case KVM_HYP_REQ_TYPE_SPLIT:
-		if (!vcpu)
-			return -EINVAL;
-		return __pkvm_pgtable_stage2_split(vcpu, req->split.guest_ipa, req->split.size);
-
-	case KVM_HYP_REQ_TYPE_MEM_HOST_S2:
-		return pkvm_host_stage2_topup(arg ? (gfp_t)(uintptr_t)arg : GFP_KERNEL);
-
-	case KVM_HYP_LAST_REQ:
-		return 0;
-	}
-
-	pr_warn("Unknown kvm_hyp_req type: %d\n", req->type);
-	return -EINVAL;
-}
-
-static int handle_hyp_reqs(struct kvm_vcpu *vcpu)
-{
-	struct kvm_hyp_req *hyp_req = vcpu->arch.hyp_reqs;
-	int i, ret;
-
-	for (i = 0; i < KVM_HYP_REQ_MAX; i++, hyp_req++) {
-		if (hyp_req->type == KVM_HYP_LAST_REQ)
-			break;
-
-		ret = handle_hyp_req(vcpu, hyp_req, NULL);
-		if (ret)
-			return ret;
-	}
-
-	/* handled */
-	return 1;
 }
 
 /*
@@ -563,6 +465,8 @@ int handle_exit(struct kvm_vcpu *vcpu, int exception_index)
 		return 1;
 	case ARM_EXCEPTION_TRAP:
 		return handle_trap_exceptions(vcpu);
+	case ARM_EXCEPTION_PKVM_HYP_REQ:
+		return __pkvm_handle_vcpu_req(vcpu);
 	case ARM_EXCEPTION_HYP_GONE:
 		/*
 		 * EL2 has been reset to the hyp-stub. This happens when a guest
@@ -577,8 +481,6 @@ int handle_exit(struct kvm_vcpu *vcpu, int exception_index)
 		 */
 		run->exit_reason = KVM_EXIT_FAIL_ENTRY;
 		return -EINVAL;
-	case ARM_EXCEPTION_HYP_REQ:
-		return handle_hyp_reqs(vcpu);
 	default:
 		kvm_pr_unimpl("Unsupported exception type: %d",
 			      exception_index);
@@ -587,15 +489,31 @@ int handle_exit(struct kvm_vcpu *vcpu, int exception_index)
 	}
 }
 
+static void handle_exit_pkvm_state(struct kvm_vcpu *vcpu, int exception_index)
+{
+	int exception_code = ARM_EXCEPTION_CODE(exception_index);
+
+	if (!is_protected_kvm_enabled() || kvm_vm_is_protected(vcpu->kvm))
+		return;
+
+	/*
+	 * Sync the context back when the host will read (trap) or write
+	 * (SError) it. Preempt-off here, so the loaded hyp vCPU is stable.
+	 */
+	if (exception_code == ARM_EXCEPTION_TRAP ||
+	    exception_code == ARM_EXCEPTION_EL1_SERROR ||
+	    ARM_SERROR_PENDING(exception_index)) {
+		kvm_call_hyp_nvhe(__pkvm_vcpu_sync_state);
+		vcpu_set_flag(vcpu, PKVM_HOST_STATE_DIRTY);
+	} else {
+		vcpu_clear_flag(vcpu, PKVM_HOST_STATE_DIRTY);
+	}
+}
+
 /* For exit types that need handling before we can be preempted */
 void handle_exit_early(struct kvm_vcpu *vcpu, int exception_index)
 {
-	/*
-	 * We just exited, so the state is clean from a hypervisor
-	 * perspective.
-	 */
-	if (is_protected_kvm_enabled())
-		vcpu_clear_flag(vcpu, PKVM_HOST_STATE_DIRTY);
+	handle_exit_pkvm_state(vcpu, exception_index);
 
 	if (ARM_SERROR_PENDING(exception_index)) {
 		if (this_cpu_has_cap(ARM64_HAS_RAS_EXTN)) {
@@ -615,10 +533,20 @@ void handle_exit_early(struct kvm_vcpu *vcpu, int exception_index)
 		kvm_handle_guest_serror(vcpu, kvm_vcpu_get_esr(vcpu));
 }
 
+static bool nvhe_hyp_panic_host_s2_disabled(void)
+{
+	return !is_protected_kvm_enabled() ||
+	       IS_ENABLED(CONFIG_PKVM_DISABLE_STAGE2_ON_PANIC);
+}
+
 static void print_nvhe_hyp_panic(const char *name, u64 panic_addr, u64 kaslr_off)
 {
-	kvm_err("nVHE hyp %s at: [<%016llx>] %pB!\n", name, panic_addr,
-		(void *)(panic_addr + kaslr_off));
+	/* Kallsyms might not be mapped in the host stage-2 */
+	if (nvhe_hyp_panic_host_s2_disabled())
+		kvm_err("nVHE hyp %s at: [<%016llx>] %pB!\n", name, panic_addr,
+			(void *)(panic_addr + kaslr_off));
+	else
+		kvm_err("nVHE hyp %s at: %016llx!\n", name, panic_addr);
 }
 
 static void kvm_nvhe_report_cfi_failure(u64 panic_addr, u64 kaslr_off)
@@ -654,8 +582,7 @@ void __noreturn __cold nvhe_hyp_panic_handler(u64 esr, u64 spsr,
 		unsigned int line = 0;
 
 		/* All hyp bugs, including warnings, are treated as fatal. */
-		if (!is_protected_kvm_enabled() ||
-		    IS_ENABLED(CONFIG_PKVM_DISABLE_STAGE2_ON_PANIC)) {
+		if (nvhe_hyp_panic_host_s2_disabled()) {
 			struct bug_entry *bug = find_bug(panic_addr + kaslr_off);
 
 			if (bug)

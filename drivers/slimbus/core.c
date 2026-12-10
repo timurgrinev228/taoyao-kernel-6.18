@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * Copyright (c) 2011-2017, The Linux Foundation
- * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <linux/kernel.h>
@@ -33,17 +32,8 @@ static const struct slim_device_id *slim_match(const struct slim_device_id *id,
 
 static int slim_device_match(struct device *dev, const struct device_driver *drv)
 {
-	struct slim_device *sbdev;
-	const struct slim_driver *sbdrv;
-
-	if (!dev || !drv)
-		return 0;
-
-	sbdev = to_slim_device(dev);
-	sbdrv = to_slim_driver(drv);
-
-	if (!sbdrv || !sbdrv->id_table)
-		return 0;
+	struct slim_device *sbdev = to_slim_device(dev);
+	const struct slim_driver *sbdrv = to_slim_driver(drv);
 
 	/* Attempt an OF style match first */
 	if (of_driver_match_device(dev, drv))
@@ -94,7 +84,7 @@ static int slim_device_probe(struct device *dev)
 static void slim_device_remove(struct device *dev)
 {
 	struct slim_device *sbdev = to_slim_device(dev);
-	struct slim_driver *sbdrv = NULL;
+	struct slim_driver *sbdrv;
 
 	if (dev->driver) {
 		sbdrv = to_slim_driver(dev->driver);
@@ -156,6 +146,7 @@ static void slim_dev_release(struct device *dev)
 {
 	struct slim_device *sbdev = to_slim_device(dev);
 
+	of_node_put(sbdev->dev.of_node);
 	kfree(sbdev);
 }
 
@@ -170,15 +161,14 @@ static int slim_add_device(struct slim_controller *ctrl,
 	sbdev->ctrl = ctrl;
 	INIT_LIST_HEAD(&sbdev->stream_list);
 	spin_lock_init(&sbdev->stream_list_lock);
-	mutex_init(&ctrl->stream_lock);
 	sbdev->dev.of_node = of_node_get(node);
 	sbdev->dev.fwnode = of_fwnode_handle(node);
 
-	dev_set_name(&sbdev->dev, "%x:%x:%x:%x%s",
+	dev_set_name(&sbdev->dev, "%x:%x:%x:%x",
 				  sbdev->e_addr.manf_id,
 				  sbdev->e_addr.prod_code,
 				  sbdev->e_addr.dev_index,
-				  sbdev->e_addr.instance, EXTRA_CHAR);
+				  sbdev->e_addr.instance);
 
 	return device_register(&sbdev->dev);
 }
@@ -190,7 +180,7 @@ static struct slim_device *slim_alloc_device(struct slim_controller *ctrl,
 	struct slim_device *sbdev;
 	int ret;
 
-	sbdev = kzalloc(sizeof(*sbdev), GFP_KERNEL);
+	sbdev = kzalloc_obj(*sbdev);
 	if (!sbdev)
 		return NULL;
 
@@ -291,7 +281,6 @@ EXPORT_SYMBOL_GPL(slim_register_controller);
 /* slim_remove_device: Remove the effect of slim_add_device() */
 static void slim_remove_device(struct slim_device *sbdev)
 {
-	of_node_put(sbdev->dev.of_node);
 	device_unregister(&sbdev->dev);
 }
 
@@ -377,6 +366,9 @@ static struct slim_device *find_slim_device(struct slim_controller *ctrl,
  * @ctrl: Controller on which this device will be added/queried
  * @e_addr: Enumeration address of the device to be queried
  *
+ * Takes a reference to the embedded struct device which needs to be dropped
+ * after use.
+ *
  * Return: pointer to a device if it has already reported. Creates a new
  * device and returns pointer to it if the device has not yet enumerated.
  */
@@ -398,8 +390,19 @@ struct slim_device *slim_get_device(struct slim_controller *ctrl,
 }
 EXPORT_SYMBOL_GPL(slim_get_device);
 
-static struct slim_device *of_find_slim_device(struct slim_controller *ctrl,
-					       struct device_node *np)
+/**
+ * of_slim_get_device() - get handle to a device using dt node.
+ *
+ * @ctrl: Controller on which this device will be queried
+ * @np: node pointer to device
+ *
+ * Takes a reference to the embedded struct device which needs to be dropped
+ * after use.
+ *
+ * Return: pointer to a device if it has been registered, otherwise NULL.
+ */
+struct slim_device *of_slim_get_device(struct slim_controller *ctrl,
+				       struct device_node *np)
 {
 	struct slim_device *sbdev;
 	struct device *dev;
@@ -412,35 +415,14 @@ static struct slim_device *of_find_slim_device(struct slim_controller *ctrl,
 
 	return NULL;
 }
-
-/**
- * of_slim_get_device() - get handle to a device using dt node.
- *
- * @ctrl: Controller on which this device will be added/queried
- * @np: node pointer to device
- *
- * Return: pointer to a device if it has already reported. Creates a new
- * device and returns pointer to it if the device has not yet enumerated.
- */
-struct slim_device *of_slim_get_device(struct slim_controller *ctrl,
-				       struct device_node *np)
-{
-	return of_find_slim_device(ctrl, np);
-}
 EXPORT_SYMBOL_GPL(of_slim_get_device);
 
 static int slim_device_alloc_laddr(struct slim_device *sbdev,
 				   bool report_present)
 {
-	struct slim_controller *ctrl;
+	struct slim_controller *ctrl = sbdev->ctrl;
 	u8 laddr;
 	int ret;
-
-	ctrl = sbdev->ctrl;
-	if (!ctrl) {
-		pr_err("%s: slim_controller is NULL\n", __func__);
-		return -EINVAL;
-	}
 
 	mutex_lock(&ctrl->lock);
 	if (ctrl->get_laddr) {
@@ -504,14 +486,6 @@ int slim_device_report_present(struct slim_controller *ctrl,
 	int ret;
 
 	ret = pm_runtime_get_sync(ctrl->dev);
-	if (ret < 0) {
-		dev_err(ctrl->dev, "slim %s: PM get_sync failed ret :%d\n",
-			__func__, ret);
-		pm_runtime_put_noidle(ctrl->dev);
-		/* Set device in suspended since resume failed */
-		pm_runtime_set_suspended(ctrl->dev);
-		return ret;
-	}
 
 	if (ctrl->sched.clk_state != SLIM_CLK_ACTIVE) {
 		dev_err(ctrl->dev, "slim ctrl not active,state:%d, ret:%d\n",

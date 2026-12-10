@@ -1425,6 +1425,7 @@ F2FS_FEATURE_RO_ATTR(pin_file);
 F2FS_FEATURE_RO_ATTR(linear_lookup);
 #endif
 F2FS_FEATURE_RO_ATTR(packed_ssa);
+F2FS_FEATURE_RO_ATTR(fserror);
 F2FS_FEATURE_RO_ATTR(metadata_cache);
 F2FS_FEATURE_RO_ATTR(resizable_tail);
 
@@ -1600,6 +1601,7 @@ static struct attribute *f2fs_feat_attrs[] = {
 	BASE_ATTR_LIST(linear_lookup),
 #endif
 	BASE_ATTR_LIST(packed_ssa),
+	BASE_ATTR_LIST(fserror),
 	BASE_ATTR_LIST(metadata_cache),
 	BASE_ATTR_LIST(resizable_tail),
 	NULL,

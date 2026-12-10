@@ -9,21 +9,17 @@
 
 #define pr_fmt(fmt)	"arm-lpae io-pgtable: " fmt
 
-#if defined(__KVM_NVHE_HYPERVISOR__) && defined(MODULE)
-#undef CONFIG_ARM64_LSE_ATOMICS
-#endif
-
 #include <linux/atomic.h>
 #include <linux/bitops.h>
 #include <linux/io-pgtable.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/types.h>
+#include <linux/dma-mapping.h>
 
 #include <asm/barrier.h>
 
 #include "io-pgtable-arm.h"
-#include "arm/arm-smmu-v3/pkvm/arm-smmu-v3-module.h"
 
 #define ARM_LPAE_MAX_ADDR_BITS		52
 #define ARM_LPAE_S2_MAX_CONCAT_PAGES	16
@@ -151,7 +147,7 @@
 #define ARM_MALI_LPAE_MEMATTR_WRITE_ALLOC 0x8DULL
 
 /* IOPTE accessors */
-#define iopte_deref(pte,d) __arm_lpae_phys_to_virt(iopte_to_paddr(pte, d))
+#define iopte_deref(pte, d) phys_to_virt(iopte_to_paddr(pte, d))
 
 #define iopte_type(pte)					\
 	(((pte) >> ARM_LPAE_PTE_TYPE_SHIFT) & ARM_LPAE_PTE_TYPE_MASK)
@@ -173,6 +169,8 @@ struct arm_lpae_io_pgtable {
 
 	void			*pgd;
 };
+
+typedef u64 arm_lpae_iopte;
 
 static inline bool iopte_leaf(arm_lpae_iopte pte, int lvl,
 			      enum io_pgtable_fmt fmt)
@@ -251,6 +249,128 @@ static inline bool arm_lpae_concat_mandatory(struct io_pgtable_cfg *cfg,
 	       (data->start_level == 1) && (oas == 40);
 }
 
+static dma_addr_t __arm_lpae_dma_addr(void *pages)
+{
+	return (dma_addr_t)virt_to_phys(pages);
+}
+
+static void *__arm_lpae_cfg_alloc(size_t size, gfp_t gfp,
+				  struct io_pgtable_cfg *cfg,
+				  void *cookie)
+{
+	struct device *dev = cfg->iommu_dev;
+	dma_addr_t dma;
+	void *pages;
+
+	pages = cfg->alloc(cookie, size, gfp);
+	if (!pages)
+		return NULL;
+
+	if (!cfg->coherent_walk) {
+		dma = dma_map_single(dev, pages, size, DMA_TO_DEVICE);
+		if (dma_mapping_error(dev, dma))
+			goto out_free;
+		/*
+		 * We depend on the IOMMU being able to work with any physical
+		 * address directly, so if the DMA layer suggests otherwise by
+		 * translating or truncating them, that bodes very badly...
+		 */
+		if (dma != virt_to_phys(pages))
+			goto out_unmap;
+	}
+
+	return pages;
+
+out_unmap:
+	dev_err(dev, "Cannot accommodate DMA translation for IOMMU page tables\n");
+	dma_unmap_single(dev, dma, size, DMA_TO_DEVICE);
+
+out_free:
+	cfg->free(cookie, pages, size);
+	return NULL;
+}
+
+static void __arm_lpae_cfg_free(void *pages, size_t size,
+				struct io_pgtable_cfg *cfg,
+				void *cookie)
+{
+	if (!cfg->coherent_walk)
+		dma_unmap_single(cfg->iommu_dev, __arm_lpae_dma_addr(pages),
+				 size, DMA_TO_DEVICE);
+
+	cfg->free(cookie, pages, size);
+}
+
+static void *__arm_lpae_alloc_pages(size_t size, gfp_t gfp,
+				    struct io_pgtable_cfg *cfg,
+				    void *cookie)
+{
+	struct device *dev = cfg->iommu_dev;
+	void *pages;
+	int nid = dev ? dev_to_node(dev) : NUMA_NO_NODE;
+
+	/*
+	 * For very small starting-level translation tables the HW requires a
+	 * minimum alignment of at least 64 to cover all cases.
+	 */
+	size = max(size, 64);
+
+	if (cfg->alloc)
+		return __arm_lpae_cfg_alloc(size, gfp, cfg, cookie);
+
+	pages = __arm_lpae_alloc_dma(cfg, nid, gfp, size);
+	if (!pages)
+		return NULL;
+
+#ifdef __KVM_NVHE_HYPERVISOR__
+	/* Hypervisor pools zero pages through the cache. */
+	if (!cfg->coherent_walk)
+		iommu_pages_flush_incoherent(dev, pages, 0, size);
+#else
+	if (!cfg->coherent_walk) {
+		int ret = iommu_pages_start_incoherent(pages, dev);
+
+		if (ret) {
+			if (ret == -EOPNOTSUPP)
+				dev_err(dev, "Cannot accommodate DMA translation for IOMMU page tables\n");
+			__arm_lpae_free_dma(cfg, pages, size);
+			return NULL;
+		}
+	}
+#endif
+
+	return pages;
+}
+
+static void __arm_lpae_free_pages(void *pages, size_t size,
+				  struct io_pgtable_cfg *cfg,
+				  void *cookie)
+{
+	/* See __arm_lpae_alloc_pages(). */
+	size = max(size, 64);
+
+	if (cfg->free) {
+		__arm_lpae_cfg_free(pages, size, cfg, cookie);
+		return;
+	}
+
+#ifdef __KVM_NVHE_HYPERVISOR__
+	__arm_lpae_free_dma(cfg, pages, size);
+#else
+	if (!cfg->coherent_walk)
+		iommu_pages_free_incoherent(pages, cfg->iommu_dev);
+	else
+		__arm_lpae_free_dma(cfg, pages, size);
+#endif
+}
+
+static void __arm_lpae_sync_pte(arm_lpae_iopte *ptep, int num_entries,
+				struct io_pgtable_cfg *cfg)
+{
+	dma_sync_single_for_device(cfg->iommu_dev, __arm_lpae_dma_addr(ptep),
+				   sizeof(*ptep) * num_entries, DMA_TO_DEVICE);
+}
+
 static void __arm_lpae_clear_pte(arm_lpae_iopte *ptep, struct io_pgtable_cfg *cfg, int num_entries)
 {
 	for (int i = 0; i < num_entries; i++)
@@ -326,7 +446,7 @@ static arm_lpae_iopte arm_lpae_install_table(arm_lpae_iopte *table,
 	arm_lpae_iopte old, new;
 	struct io_pgtable_cfg *cfg = &data->iop.cfg;
 
-	new = paddr_to_iopte(__arm_lpae_virt_to_phys(table), data) | ARM_LPAE_PTE_TYPE_TABLE;
+	new = paddr_to_iopte(virt_to_phys(table), data) | ARM_LPAE_PTE_TYPE_TABLE;
 	if (cfg->quirks & IO_PGTABLE_QUIRK_ARM_NS)
 		new |= ARM_LPAE_PTE_NSTABLE;
 
@@ -496,8 +616,7 @@ static int arm_lpae_map_pages(struct io_pgtable_ops *ops, unsigned long iova,
 	if (WARN_ON(iaext || paddr >> cfg->oas))
 		return -ERANGE;
 
-	if ((cfg->quirks & IO_PGTABLE_QUIRK_IDMAP) &&
-	    (iova != paddr))
+	if ((cfg->quirks & IO_PGTABLE_QUIRK_IDMAP) && iova != paddr)
 		return -EINVAL;
 
 	if (!(iommu_prot & (IOMMU_READ | IOMMU_WRITE)))
@@ -538,6 +657,7 @@ static void __arm_lpae_free_pgtable(struct arm_lpae_io_pgtable *data, int lvl,
 					     ARM_LPAE_BLOCK_SIZE(lvl, data), gather);
 			continue;
 		}
+
 		if ((lvl != ARM_LPAE_MAX_LEVELS - 1) && pte)
 			__arm_lpae_free_pgtable(data, lvl + 1, iopte_deref(pte, data), gather);
 	}
@@ -545,29 +665,14 @@ static void __arm_lpae_free_pgtable(struct arm_lpae_io_pgtable *data, int lvl,
 	__arm_lpae_free_pages(start, table_size, &data->iop.cfg, data->iop.cookie);
 }
 
-void arm_lpae_free_pgtable(struct io_pgtable *iop)
+static void arm_lpae_free_pgtable(struct io_pgtable *iop)
 {
 	struct arm_lpae_io_pgtable *data = io_pgtable_to_data(iop);
 	struct io_pgtable_cfg *cfg = &iop->cfg;
 
 	__arm_lpae_free_pgtable(data, data->start_level, data->pgd, NULL);
-	__arm_lpae_free_data(cfg, data);
+	arm_lpae_free_data(cfg, data);
 }
-
-struct io_pgtable_walk_data {
-	struct io_pgtable		*iop;
-	void				*data;
-	int (*visit)(struct io_pgtable_walk_data *walk_data, int lvl,
-		     arm_lpae_iopte *ptep, size_t size);
-	unsigned long			flags;
-	u64				addr;
-	const u64			end;
-};
-
-static int __arm_lpae_iopte_walk(struct arm_lpae_io_pgtable *data,
-				 struct io_pgtable_walk_data *walk_data,
-				 arm_lpae_iopte *ptep,
-				 int lvl);
 
 static size_t arm_lpae_split_blk_unmap(struct arm_lpae_io_pgtable *data,
 				       struct iommu_iotlb_gather *gather,
@@ -663,13 +768,18 @@ static size_t __arm_lpae_unmap(struct arm_lpae_io_pgtable *data,
 
 			if (!iopte_leaf(pte, lvl, iop->fmt)) {
 				__arm_lpae_clear_pte(&ptep[i], &iop->cfg, 1);
+
 				/* Also flush any partial walks */
 				io_pgtable_tlb_flush_walk(iop, iova + i * size, size,
 							  ARM_LPAE_GRANULE(data));
 				__arm_lpae_free_pgtable(data, lvl + 1,
 							iopte_deref(pte, data), gather);
 			} else if (iop->cfg.put_pages) {
-				/* Clear PTE and queue TLBI: put_pages() may release the page. */
+				/*
+				 * put_pages() may release the page before it returns,
+				 * so the PTE is cleared and its invalidation queued
+				 * first.
+				 */
 				__arm_lpae_clear_pte(&ptep[i], &iop->cfg, 1);
 				if (gather && !iommu_iotlb_gather_queued(gather))
 					io_pgtable_tlb_add_page(iop, gather,
@@ -679,26 +789,24 @@ static size_t __arm_lpae_unmap(struct arm_lpae_io_pgtable *data,
 			}
 		}
 
-		if (iop->cfg.put_pages)
-			return i * size;
+		/* Clear the remaining entries, the loop above did it with put_pages() */
+		if (!iop->cfg.put_pages) {
+			__arm_lpae_clear_pte(ptep, &iop->cfg, i);
 
-		/* Clear the remaining entries */
-		__arm_lpae_clear_pte(ptep, &iop->cfg, i);
-
-		if (gather && !iommu_iotlb_gather_queued(gather))
-			for (int j = 0; j < i; j++)
-				io_pgtable_tlb_add_page(iop, gather, iova + j * size, size);
+			if (gather && !iommu_iotlb_gather_queued(gather))
+				for (int j = 0; j < i; j++)
+					io_pgtable_tlb_add_page(iop, gather, iova + j * size, size);
+		}
 
 		return i * size;
 	} else if (iopte_leaf(pte, lvl, iop->fmt)) {
-		/* Splittig only support for identity mapped page tables */
-		if (iop->cfg.quirks & IO_PGTABLE_QUIRK_IDMAP) {
+		/* Splitting is only supported for identity mapped page tables */
+		if (iop->cfg.quirks & IO_PGTABLE_QUIRK_IDMAP)
 			return arm_lpae_split_blk_unmap(data, gather, iova, size,
 							pte, lvl + 1, ptep, pgcount);
-		} else {
-			WARN_ONCE(true, "Unmap of a partial large IOPTE is not allowed");
-			return 0;
-		}
+
+		WARN_ONCE(true, "Unmap of a partial large IOPTE is not allowed");
+		return 0;
 	}
 
 	/* Keep on walkin' */
@@ -726,6 +834,21 @@ static size_t arm_lpae_unmap_pages(struct io_pgtable_ops *ops, unsigned long iov
 	return __arm_lpae_unmap(data, gather, iova, pgsize, pgcount,
 				data->start_level, ptep);
 }
+
+struct io_pgtable_walk_data {
+	struct io_pgtable		*iop;
+	void				*data;
+	int (*visit)(struct io_pgtable_walk_data *walk_data, int lvl,
+		     arm_lpae_iopte *ptep, size_t size);
+	unsigned long			flags;
+	u64				addr;
+	const u64			end;
+};
+
+static int __arm_lpae_iopte_walk(struct arm_lpae_io_pgtable *data,
+				 struct io_pgtable_walk_data *walk_data,
+				 arm_lpae_iopte *ptep,
+				 int lvl);
 
 struct iova_to_phys_data {
 	arm_lpae_iopte pte;
@@ -802,7 +925,6 @@ static int io_pgtable_visit(struct arm_lpae_io_pgtable *data,
 	}
 
 	if (!iopte_table(pte, lvl)) {
-		walk_data->addr += size;
 		return -EINVAL;
 	}
 
@@ -815,9 +937,8 @@ static int __arm_lpae_iopte_walk(struct arm_lpae_io_pgtable *data,
 				 arm_lpae_iopte *ptep,
 				 int lvl)
 {
-	int ret;
 	u32 idx;
-	int max_entries;
+	int max_entries, ret;
 
 	if (WARN_ON(lvl == ARM_LPAE_MAX_LEVELS))
 		return -EINVAL;
@@ -829,7 +950,6 @@ static int __arm_lpae_iopte_walk(struct arm_lpae_io_pgtable *data,
 
 	for (idx = ARM_LPAE_LVL_IDX(walk_data->addr, lvl, data);
 	     (idx < max_entries) && (walk_data->addr < walk_data->end); ++idx) {
-		/* Walk the whole range, ignore invalid PTEs, those will not have the callback called. */
 		ret = io_pgtable_visit(data, walk_data, ptep + idx, lvl);
 		if (ret)
 			return ret;
@@ -944,7 +1064,7 @@ arm_lpae_alloc_pgtable(struct io_pgtable_cfg *cfg)
 	if (cfg->oas > ARM_LPAE_MAX_ADDR_BITS)
 		return NULL;
 
-	data = __arm_lpae_alloc_data(cfg, sizeof(*data), GFP_KERNEL);
+	data = arm_lpae_alloc_data(cfg, *data);
 	if (!data)
 		return NULL;
 
@@ -969,7 +1089,7 @@ arm_lpae_alloc_pgtable(struct io_pgtable_cfg *cfg)
 	return data;
 }
 
-struct io_pgtable *
+static struct io_pgtable *
 arm_64_lpae_alloc_pgtable_s1(struct io_pgtable_cfg *cfg, void *cookie)
 {
 	u64 reg;
@@ -1067,15 +1187,15 @@ arm_64_lpae_alloc_pgtable_s1(struct io_pgtable_cfg *cfg, void *cookie)
 	wmb();
 
 	/* TTBR */
-	cfg->arm_lpae_s1_cfg.ttbr = __arm_lpae_virt_to_phys(data->pgd);
+	cfg->arm_lpae_s1_cfg.ttbr = virt_to_phys(data->pgd);
 	return &data->iop;
 
 out_free_data:
-	__arm_lpae_free_data(cfg, data);
+	arm_lpae_free_data(cfg, data);
 	return NULL;
 }
 
-struct io_pgtable *
+static struct io_pgtable *
 arm_64_lpae_alloc_pgtable_s2(struct io_pgtable_cfg *cfg, void *cookie)
 {
 	u64 sl;
@@ -1164,11 +1284,11 @@ arm_64_lpae_alloc_pgtable_s2(struct io_pgtable_cfg *cfg, void *cookie)
 	wmb();
 
 	/* VTTBR */
-	cfg->arm_lpae_s2_cfg.vttbr = __arm_lpae_virt_to_phys(data->pgd);
+	cfg->arm_lpae_s2_cfg.vttbr = virt_to_phys(data->pgd);
 	return &data->iop;
 
 out_free_data:
-	__arm_lpae_free_data(cfg, data);
+	arm_lpae_free_data(cfg, data);
 	return NULL;
 }
 
@@ -1238,7 +1358,7 @@ arm_mali_lpae_alloc_pgtable(struct io_pgtable_cfg *cfg, void *cookie)
 	/* Ensure the empty pgd is visible before TRANSTAB can be written */
 	wmb();
 
-	cfg->arm_mali_lpae_cfg.transtab = __arm_lpae_virt_to_phys(data->pgd) |
+	cfg->arm_mali_lpae_cfg.transtab = virt_to_phys(data->pgd) |
 					  ARM_MALI_LPAE_TTBR_READ_INNER |
 					  ARM_MALI_LPAE_TTBR_ADRMODE_TABLE;
 	if (cfg->coherent_walk)
@@ -1247,7 +1367,7 @@ arm_mali_lpae_alloc_pgtable(struct io_pgtable_cfg *cfg, void *cookie)
 	return &data->iop;
 
 out_free_data:
-	__arm_lpae_free_data(cfg, data);
+	arm_lpae_free_data(cfg, data);
 	return NULL;
 }
 

@@ -6,7 +6,6 @@
 #define pr_fmt(fmt) "gunyah_vm_mgr: " fmt
 
 #include <asm/gunyah.h>
-#include <linux/cred.h>
 #include <linux/falloc.h>
 #include <linux/mm.h>
 #include <linux/pagemap.h>
@@ -535,7 +534,7 @@ static int gunyah_gup_share_parcel(struct gunyah_vm *ghvm,
 	int pinned, ret;
 	struct folio *folio;
 	unsigned int gup_flags;
-	unsigned long i, offset, entries, entry_size, tail_unpins = 0;
+	unsigned long i, offset, entries, entry_size, prev_end_pfn, tail_unpins = 0;
 
 	offset = gunyah_gfn_to_gpa(*gfn) - b->guest_phys_addr;
 	pages = kcalloc(*nr, sizeof(*pages), GFP_KERNEL_ACCOUNT);
@@ -572,11 +571,12 @@ static int gunyah_gup_share_parcel(struct gunyah_vm *ghvm,
 	*nr = folio_nr_pages(folio);
 	parcel->mem_entries[0].phys_addr = cpu_to_le64(PFN_PHYS(folio_pfn(folio)));
 	entry_size = cpu_to_le64(folio_size(folio));
+	prev_end_pfn = folio_pfn(folio) + folio_nr_pages(folio);
 
 	for (i = 1, entries = 0; i < pinned; i++) {
 		folio = page_folio(pages[i]);
 		if (pages[i] == folio_page(folio, 0)) {
-			if (page_to_pfn(pages[i - 1]) + 1 == page_to_pfn(pages[i])) {
+			if (prev_end_pfn == folio_pfn(folio)) {
 				entry_size += cpu_to_le64(folio_size(folio));
 				*nr += folio_nr_pages(folio);
 			} else {
@@ -586,6 +586,7 @@ static int gunyah_gup_share_parcel(struct gunyah_vm *ghvm,
 				entry_size = cpu_to_le64(folio_size(folio));
 				*nr += folio_nr_pages(folio);
 			}
+			prev_end_pfn = folio_pfn(folio) + folio_nr_pages(folio);
 		} else {
 			unpin_user_page(pages[i]);
 			pages[i] = NULL;
@@ -611,7 +612,9 @@ free_mem_entries:
 unaccount_pages:
 	account_locked_vm(current->mm, pinned - tail_unpins, false);
 unpin_pages:
-	unpin_user_pages(pages, pinned);
+	for (i = 0; i < pinned; i++)
+		if (pages[i])
+			unpin_user_page(pages[i]);
 free_pages:
 	kfree(pages);
 	return ret;
@@ -850,7 +853,6 @@ static int gunyah_vm_punch_fw_hole(struct gunyah_vm *ghvm)
 	struct vm_area_struct *vma;
 	unsigned long uaddr, end;
 	struct file *file;
-	const struct cred *old_cred;
 	u64 offset;
 	loff_t foffset;
 	int ret;
@@ -903,14 +905,8 @@ static int gunyah_vm_punch_fw_hole(struct gunyah_vm *ghvm)
 		  (uaddr - vma->vm_start);
 	mmap_read_unlock(ghvm->mm_s);
 
-	/*
-	 * The reclaim may run from a kworker. Use the backing file opener's
-	 * credentials so the write-permission check matches the original mapping.
-	 */
-	old_cred = override_creds(file->f_cred);
 	ret = vfs_fallocate(file, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
 			    foffset, ghvm->fw.config.size);
-	revert_creds(old_cred);
 	fput(file);
 
 	return ret;

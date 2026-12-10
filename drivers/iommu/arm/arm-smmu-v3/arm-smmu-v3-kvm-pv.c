@@ -3,8 +3,6 @@
  * Copyright (C) 2025 Google LLC
  * Author: Mostafa Saleh <smostafa@google.com>
  */
-
-#include <asm/kvm_host.h>
 #include <asm/kvm_mmu.h>
 #include <asm/kvm_pkvm.h>
 
@@ -13,11 +11,14 @@
 #include <linux/pm_runtime.h>
 #include <linux/platform_device.h>
 
-#include "pkvm/arm_smmu_v3.h"
 #include "arm-smmu-v3.h"
+#include "pkvm/arm-smmu-v3-hyp.h"
 #include "../../io-pgtable-arm.h"
 
-extern struct kvm_iommu_ops kvm_nvhe_sym(smmu_pv_ops);
+static unsigned int cmdq_max_n_shift = CMDQ_MAX_SZ_SHIFT;
+module_param(cmdq_max_n_shift, uint, 0444);
+MODULE_PARM_DESC(cmdq_max_n_shift,
+	"Cap on the command queue depth, as log2 of the number of entries. Defaults to the hardware maximum; the queue never shrinks below one page.");
 
 struct kvm_arm_smmu_domain {
 	struct iommu_domain		domain;
@@ -25,37 +26,38 @@ struct kvm_arm_smmu_domain {
 	pkvm_handle_t			id;
 };
 
-static pkvm_handle_t hyp_drv_id;
-
 #define to_kvm_smmu_domain(_domain) \
 	container_of(_domain, struct kvm_arm_smmu_domain, domain)
 
+/* Hypervisor address of a symbol of the EL2 driver. */
 #ifdef MODULE
-#define ksym_ref_addr_nvhe(x) \
-	((typeof(kvm_nvhe_sym(x)) *)(pkvm_el2_mod_va(&kvm_nvhe_sym(x))))
-
 int kvm_nvhe_sym(smmu_init_hyp_module)(const struct pkvm_module_ops *ops);
+
+#define ksym_ref_addr_nvhe(x) \
+	((typeof(kvm_nvhe_sym(x)) *)pkvm_el2_mod_va(&kvm_nvhe_sym(x)))
 #else
 #define ksym_ref_addr_nvhe(x) \
-	((typeof(kvm_nvhe_sym(x)) *)(kern_hyp_va(lm_alias(&kvm_nvhe_sym(x)))))
+	((typeof(kvm_nvhe_sym(x)) *)kern_hyp_va(kvm_ksym_ref(&kvm_nvhe_sym(x))))
 #endif
+
+static pkvm_handle_t hyp_drv_id;
 
 static size_t smmu_hyp_pgt_pages(void)
 {
+	struct device_node *np = of_find_compatible_node(NULL, NULL, "arm,smmu-v3");
+
+	if (!np)
+		return 0;
+	of_node_put(np);
+
 	/*
-	 * SMMUv3 uses the same format as stage-2 and hence have the same memory
-	 * requirements, we add extra 500 pages for L2 ste.
 	 * For modules, we can't use host_s2_pgtable_pages(), so we return 1 page,
 	 * and rely on the vendor passing the right commandline arg.
 	 */
-	if (of_find_compatible_node(NULL, NULL, "arm,smmu-v3")) {
-#ifdef MODULE
+	if (IS_MODULE(CONFIG_ARM_SMMU_V3_PKVM_PV))
 		return 1;
-#else
-		return host_s2_pgtable_pages() + 500;
-#endif
-	}
-	return 0;
+
+	return host_s2_pgtable_pages();
 }
 
 struct host_arm_smmu_device {
@@ -63,11 +65,11 @@ struct host_arm_smmu_device {
 	pkvm_handle_t			id;
 	u32				boot_gbpa;
 	phys_addr_t			ioaddr;
-	struct kvm_power_domain         power_domain;
+	struct kvm_power_domain		power_domain;
 };
 
 #define smmu_to_host(_smmu) \
-	container_of(_smmu, struct host_arm_smmu_device, smmu);
+	container_of(_smmu, struct host_arm_smmu_device, smmu)
 
 static size_t				kvm_arm_smmu_cur;
 static size_t				kvm_arm_smmu_count;
@@ -80,6 +82,7 @@ static struct arm_smmu_device *
 kvm_arm_smmu_get_by_fwnode(struct fwnode_handle *fwnode)
 {
 	struct device *dev;
+
 	dev = driver_find_device_by_fwnode(&kvm_arm_smmu_driver.driver, fwnode);
 	put_device(dev);
 	return dev ? dev_get_drvdata(dev) : NULL;
@@ -91,27 +94,37 @@ static struct iommu_device *kvm_arm_smmu_probe_device(struct device *dev)
 	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
 	struct arm_smmu_master *master;
 	int ret;
+
 	if (WARN_ON_ONCE(dev_iommu_priv_get(dev)))
 		return ERR_PTR(-EBUSY);
+
 	smmu = kvm_arm_smmu_get_by_fwnode(fwspec->iommu_fwnode);
 	if (!smmu)
 		return ERR_PTR(-ENODEV);
-	master = kzalloc(sizeof(*master), GFP_KERNEL);
+
+	master = kzalloc_obj(*master);
 	if (!master)
 		return ERR_PTR(-ENOMEM);
+
 	master->dev = dev;
 	master->smmu = smmu;
 	dev_iommu_priv_set(dev, master);
 	device_property_read_u32(dev, "pasid-num-bits", &master->ssid_bits);
 	master->ssid_bits = min(smmu->ssid_bits, master->ssid_bits);
+	/* The hypervisor only supports linear CD tables. */
+	master->ssid_bits = min_t(unsigned int, master->ssid_bits,
+				  CTXDESC_LINEAR_CDMAX);
+
 	ret = arm_smmu_insert_master(smmu, master, false);
 	if (ret)
 		goto err_free_master;
+
 	device_link_add(dev, smmu->dev,
 			DL_FLAG_PM_RUNTIME |
 			DL_FLAG_AUTOREMOVE_SUPPLIER);
 
 	return &smmu->iommu;
+
 err_free_master:
 	kfree(master);
 	return ERR_PTR(ret);
@@ -120,6 +133,7 @@ err_free_master:
 static bool kvm_arm_smmu_capable(struct device *dev, enum iommu_cap cap)
 {
 	struct arm_smmu_master *master = dev_iommu_priv_get(dev);
+
 	switch (cap) {
 	case IOMMU_CAP_CACHE_COHERENCY:
 		return master->smmu->features & ARM_SMMU_FEAT_COHERENCY;
@@ -130,43 +144,82 @@ static bool kvm_arm_smmu_capable(struct device *dev, enum iommu_cap cap)
 	}
 }
 
-static void kvm_arm_smmu_detach_dev_pasid(struct device *dev,
-					  struct iommu_domain *domain,
-					  ioasid_t pasid)
+/* Detach all the streams of @dev from @domain, or none of them. */
+static int kvm_arm_smmu_detach_dev_pasid(struct device *dev,
+					 struct iommu_domain *domain,
+					 ioasid_t pasid)
 {
-	int i;
+	int i, ret;
 	struct arm_smmu_master *master = dev_iommu_priv_get(dev);
 	struct host_arm_smmu_device *host_smmu = smmu_to_host(master->smmu);
 	struct kvm_arm_smmu_domain *kvm_smmu_domain = to_kvm_smmu_domain(domain);
 
 	if (domain->type == IOMMU_DOMAIN_IDENTITY) {
 		if (WARN_ON(pasid))
-			return;
+			return -EINVAL;
 		for (i = 0; i < master->num_streams; i++) {
-			int ret;
 			u32 sid = master->streams[i].id;
 
-			ret = kvm_iommu_set_identity(hyp_drv_id, host_smmu->id, sid, false, 0);
-			if (ret)
+			ret = pkvm_iommu_set_identity(hyp_drv_id, host_smmu->id, sid, false, 0);
+			if (ret) {
 				dev_err(dev, "Failed to disable identity(sid=0x%x) %d\n",
 					sid, ret);
+				goto out_err_identity;
+			}
 		}
-		return;
+		return 0;
 	}
 
-	for (i = 0; i < master->num_streams; i++)
-		kvm_iommu_detach_dev(host_smmu->id, kvm_smmu_domain->id,
-				     master->streams[i].id, pasid);
+	for (i = 0; i < master->num_streams; i++) {
+		ret = pkvm_iommu_detach_dev(host_smmu->id, kvm_smmu_domain->id,
+					    master->streams[i].id, pasid);
+		if (ret) {
+			dev_err(dev, "Failed to detach device from SMMUv3: %d\n", ret);
+			goto out_err;
+		}
+	}
+	return 0;
+out_err:
+	while (i--) {
+		if (pkvm_iommu_attach_dev(host_smmu->id, kvm_smmu_domain->id,
+					  master->streams[i].id, pasid,
+					  master->ssid_bits, 0))
+			dev_err(dev, "Failed to reattach the previous domain\n");
+	}
+	return ret;
+out_err_identity:
+	while (i--) {
+		if (pkvm_iommu_set_identity(hyp_drv_id, host_smmu->id,
+					    master->streams[i].id, true, 0))
+			dev_err(dev, "Failed to reattach the previous domain\n");
+	}
+	return ret;
 }
+
 static void kvm_arm_smmu_release_device(struct device *dev)
 {
 	struct arm_smmu_master *master = dev_iommu_priv_get(dev);
-	struct iommu_domain *domain = iommu_get_domain_for_dev(dev);
 
-	if (domain)
-		kvm_arm_smmu_detach_dev_pasid(dev, domain, 0);
 	arm_smmu_remove_master(master);
 	kfree(master);
+}
+
+/* The core keeps a device on @old when attaching another domain fails. */
+static void kvm_arm_smmu_reattach_dev_pasid(struct device *dev,
+					    struct iommu_domain *old,
+					    ioasid_t pasid)
+{
+	int ret;
+
+	if (!old || old->type == IOMMU_DOMAIN_BLOCKED)
+		return;
+
+	if (pasid)
+		ret = old->ops->set_dev_pasid(old, dev, pasid, NULL);
+	else
+		ret = old->ops->attach_dev(old, dev, NULL);
+	if (ret)
+		dev_err(dev, "Failed to reattach the previous domain: %d\n", ret);
 }
 
 static int kvm_arm_smmu_attach_dev_pasid(struct iommu_domain *domain,
@@ -178,21 +231,25 @@ static int kvm_arm_smmu_attach_dev_pasid(struct iommu_domain *domain,
 	struct host_arm_smmu_device *host_smmu = smmu_to_host(master->smmu);
 	struct kvm_arm_smmu_domain *kvm_smmu_domain = to_kvm_smmu_domain(domain);
 
-	/* Blocked dev's will have invalid STEs as they are detached.*/
-	if (old && old->type != IOMMU_DOMAIN_BLOCKED)
-		kvm_arm_smmu_detach_dev_pasid(dev, old, pasid);
+	/* IOMMU_DOMAIN_BLOCKED are not backed by kvm_arm_smmu_domain. */
+	if (domain->type != IOMMU_DOMAIN_BLOCKED &&
+	    master->smmu != kvm_smmu_domain->smmu)
+		return -EINVAL;
+
+	/* Blocked devices have invalid STEs as they are detached. */
+	if (old && old->type != IOMMU_DOMAIN_BLOCKED) {
+		ret = kvm_arm_smmu_detach_dev_pasid(dev, old, pasid);
+		if (ret)
+			return ret;
+	}
 
 	if (domain->type == IOMMU_DOMAIN_BLOCKED)
 		return 0;
 
-	/* IOMMU_DOMAIN_BLOCKED are not backed by kvm_arm_smmu_domain. */
-	if (master->smmu != kvm_smmu_domain->smmu)
-		return -EINVAL;
-
 	for (i = 0; i < master->num_streams; i++) {
-		ret = kvm_iommu_attach_dev(host_smmu->id, kvm_smmu_domain->id,
-					   master->streams[i].id, pasid,
-					   master->ssid_bits, 0);
+		ret = pkvm_iommu_attach_dev(host_smmu->id, kvm_smmu_domain->id,
+					    master->streams[i].id, pasid,
+					    master->ssid_bits, 0);
 		if (ret) {
 			dev_err(dev, "Failed to attach device to SMMUv3: %d\n", ret);
 			goto out_err;
@@ -201,19 +258,30 @@ static int kvm_arm_smmu_attach_dev_pasid(struct iommu_domain *domain,
 	return ret;
 out_err:
 	while (i--)
-		kvm_iommu_detach_dev(host_smmu->id, kvm_smmu_domain->id,
-				     master->streams[i].id, pasid);
+		pkvm_iommu_detach_dev(host_smmu->id, kvm_smmu_domain->id,
+				      master->streams[i].id, pasid);
+	kvm_arm_smmu_reattach_dev_pasid(dev, old, pasid);
 	return ret;
 }
-static int kvm_arm_smmu_attach_dev(struct iommu_domain *domain,
-				   struct device *dev)
-{
-	struct iommu_domain *old = iommu_get_domain_for_dev(dev);
 
+static int kvm_arm_smmu_attach_dev(struct iommu_domain *domain,
+				   struct device *dev,
+				   struct iommu_domain *old)
+{
 	return kvm_arm_smmu_attach_dev_pasid(domain, dev, 0, old);
 }
 
-/* The main kvm_arm_smmu_attach_dev() handles also the blocked domain. */
+/*
+ * The main kvm_arm_smmu_attach_dev() handles also the blocked domain.
+ *
+ * The hypervisor keeps the CD table of a stream with its PASID 0: a PASID can
+ * only be attached while the RID has a paging domain, and that domain can only
+ * be detached after the other PASIDs. Any other order fails with an error.
+ * In-tree callers only use another order for PCI devices (iommufd through
+ * vfio-pci, PCI reset), and PCI devices have no PASID with this driver. With
+ * PCI PASID support it would be a limitation for PCI reset, which blocks the
+ * RID before the PASIDs.
+ */
 static const struct iommu_domain_ops kvm_arm_smmu_blocked_ops = {
 	.attach_dev = kvm_arm_smmu_attach_dev,
 	.set_dev_pasid = kvm_arm_smmu_attach_dev_pasid,
@@ -226,7 +294,8 @@ static int kvm_arm_smmu_domain_finalize(struct kvm_arm_smmu_domain *kvm_smmu_dom
 	struct arm_smmu_device *smmu = master->smmu;
 	struct host_arm_smmu_device *host_smmu = smmu_to_host(smmu);
 	struct io_pgtable_cfg cfg;
-	size_t ias = (smmu->features & ARM_SMMU_FEAT_VAX) ? 52 : 48;
+	unsigned long ias = (smmu->features &
+			     ARM_SMMU_FEAT_VAX) ? 52 : 48;
 
 	cfg.ias = min_t(unsigned long, ias, VA_BITS);
 	cfg.oas = smmu->oas;
@@ -237,13 +306,16 @@ static int kvm_arm_smmu_domain_finalize(struct kvm_arm_smmu_domain *kvm_smmu_dom
 	kvm_smmu_domain->domain.geometry.aperture_end = (1UL << cfg.ias) - 1;
 	kvm_smmu_domain->domain.geometry.force_aperture = true;
 
-	ret = ida_alloc_range(&kvm_arm_smmu_domain_ida, 1,
-			      KVM_IOMMU_MAX_HOST_DOMAINS, GFP_KERNEL);
+	/* The domain ID is the ASID of its stage-1 translation. */
+	ret = ida_alloc_range(&kvm_arm_smmu_domain_ida, 0,
+			      min(KVM_IOMMU_MAX_DOMAINS, 1 << smmu->asid_bits) - 1,
+			      GFP_KERNEL);
 	if (ret < 0)
 		return ret;
 
 	kvm_smmu_domain->id = ret;
-	ret = kvm_iommu_alloc_domain(hyp_drv_id, host_smmu->id, kvm_smmu_domain->id, KVM_ARM_SMMU_DOMAIN_S1);
+	ret = pkvm_iommu_alloc_domain(hyp_drv_id, host_smmu->id, kvm_smmu_domain->id,
+				      KVM_ARM_SMMU_DOMAIN_S1);
 	if (ret) {
 		ida_free(&kvm_arm_smmu_domain_ida, kvm_smmu_domain->id);
 		return ret;
@@ -263,9 +335,10 @@ static int kvm_arm_smmu_map_pages(struct iommu_domain *domain,
 	if (!kvm_smmu_domain->smmu)
 		return -ENODEV;
 
-	return kvm_iommu_map_pages(kvm_smmu_domain->id, iova, paddr,
-				   pgsize, pgcount, prot, gfp, total_mapped);
+	return pkvm_iommu_map_pages(kvm_smmu_domain->id, iova, paddr,
+				    pgsize, pgcount, prot, gfp, total_mapped);
 }
+
 static size_t kvm_arm_smmu_unmap_pages(struct iommu_domain *domain,
 				       unsigned long iova, size_t pgsize,
 				       size_t pgcount,
@@ -276,8 +349,14 @@ static size_t kvm_arm_smmu_unmap_pages(struct iommu_domain *domain,
 	if (!kvm_smmu_domain->smmu)
 		return 0;
 
-	return kvm_iommu_unmap_pages(kvm_smmu_domain->id, iova, pgsize, pgcount);
+	return pkvm_iommu_unmap_pages(kvm_smmu_domain->id, iova, pgsize, pgcount);
 }
+
+/* An unmap is invalidated before its hypercall returns: nothing is left to flush. */
+static void kvm_arm_smmu_flush_iotlb_all(struct iommu_domain *domain)
+{
+}
+
 static phys_addr_t kvm_arm_smmu_iova_to_phys(struct iommu_domain *domain,
 					     dma_addr_t iova)
 {
@@ -286,14 +365,14 @@ static phys_addr_t kvm_arm_smmu_iova_to_phys(struct iommu_domain *domain,
 	if (!kvm_smmu_domain->smmu)
 		return 0;
 
-	return kvm_iommu_iova_to_phys(kvm_smmu_domain->id, iova);
+	return pkvm_iommu_iova_to_phys(kvm_smmu_domain->id, iova);
 }
 
 static struct kvm_arm_smmu_domain *kvm_arm_smmu_domain_alloc(void)
 {
 	struct kvm_arm_smmu_domain *smmu_domain;
 
-	smmu_domain = kzalloc(sizeof(*smmu_domain), GFP_KERNEL);
+	smmu_domain = kzalloc_obj(*smmu_domain);
 	if (!smmu_domain)
 		return ERR_PTR(-ENOMEM);
 	return smmu_domain;
@@ -323,10 +402,11 @@ static void kvm_arm_smmu_free_domain(struct iommu_domain *domain)
 	struct arm_smmu_device *smmu = kvm_smmu_domain->smmu;
 
 	if (smmu) {
-		ret = kvm_iommu_free_domain(kvm_smmu_domain->id);
+		ret = pkvm_iommu_free_domain(kvm_smmu_domain->id);
 		if (ret)
 			dev_err(smmu->dev, "Failed to free domain %d\n", ret);
-		ida_free(&kvm_arm_smmu_domain_ida, kvm_smmu_domain->id);
+		else
+			ida_free(&kvm_arm_smmu_domain_ida, kvm_smmu_domain->id);
 	}
 	kfree(kvm_smmu_domain);
 }
@@ -344,23 +424,35 @@ static int kvm_arm_smmu_def_domain_type(struct device *dev)
 }
 
 static int kvm_arm_smmu_attach_dev_identity(struct iommu_domain *domain,
-					    struct device *dev)
+					    struct device *dev, struct iommu_domain *old)
 {
 	struct arm_smmu_master *master = dev_iommu_priv_get(dev);
 	struct arm_smmu_device *smmu = master->smmu;
 	struct host_arm_smmu_device *host_smmu = smmu_to_host(smmu);
-	int i, ret;
+	int i, ret = 0;
+
+	if (old && old->type != IOMMU_DOMAIN_BLOCKED) {
+		ret = kvm_arm_smmu_detach_dev_pasid(dev, old, 0);
+		if (ret)
+			return ret;
+	}
 
 	for (i = 0; i < master->num_streams; i++) {
 		u32 sid = master->streams[i].id;
 
-		ret = kvm_iommu_set_identity(hyp_drv_id, host_smmu->id, sid, true, 0);
+		ret = pkvm_iommu_set_identity(hyp_drv_id, host_smmu->id, sid, true, 0);
 		if (ret) {
 			dev_err(dev, "Failed to enable identity(sid=0x%x) %d\n", sid, ret);
-			return ret;
+			break;
 		}
 	}
-	return 0;
+	if (ret) {
+		while (i--)
+			pkvm_iommu_set_identity(hyp_drv_id, host_smmu->id,
+						master->streams[i].id, false, 0);
+		kvm_arm_smmu_reattach_dev_pasid(dev, old, 0);
+	}
+	return ret;
 }
 
 static const struct iommu_domain_ops kvm_arm_smmu_identity_ops = {
@@ -370,12 +462,11 @@ static const struct iommu_domain_ops kvm_arm_smmu_identity_ops = {
 static struct iommu_domain kvm_arm_smmu_identity_domain = {
 	.type = IOMMU_DOMAIN_IDENTITY,
 	.ops = &kvm_arm_smmu_identity_ops,
-
 };
 
 struct kvm_arm_smmu_map_sg {
 	struct iommu_map_cookie_sg cookie;
-	struct kvm_iommu_sg *sg;
+	struct pkvm_iommu_sg *sg;
 	unsigned int ptr;
 	unsigned long iova;
 	int prot;
@@ -391,14 +482,14 @@ static struct iommu_map_cookie_sg *kvm_arm_smmu_alloc_cookie_sg(unsigned long io
 								gfp_t gfp)
 {
 	int ret;
-	struct kvm_arm_smmu_map_sg *map_sg = kzalloc(sizeof(*map_sg), gfp);
+	struct kvm_arm_smmu_map_sg *map_sg = kzalloc_obj(*map_sg, gfp);
 
 	if (!map_sg)
 		return NULL;
 
 	/* Rounds nents to allocate to page aligned size. */
-	map_sg->nents = kvm_iommu_sg_nents_round(nents);
-	map_sg->sg = kvm_iommu_sg_alloc(map_sg->nents, gfp);
+	map_sg->nents = pkvm_iommu_sg_nents_round(nents);
+	map_sg->sg = pkvm_iommu_sg_alloc(map_sg->nents, gfp);
 	if (!map_sg->sg) {
 		kfree(map_sg);
 		return NULL;
@@ -406,9 +497,9 @@ static struct iommu_map_cookie_sg *kvm_arm_smmu_alloc_cookie_sg(unsigned long io
 	map_sg->iova = iova;
 	map_sg->prot = prot;
 	map_sg->gfp = gfp;
-	ret = kvm_iommu_share_hyp_sg(map_sg->sg, map_sg->nents);
+	ret = pkvm_iommu_share_hyp_sg(map_sg->sg, map_sg->nents);
 	if (ret) {
-		kvm_iommu_sg_free(map_sg->sg, map_sg->nents);
+		pkvm_iommu_sg_free(map_sg->sg, map_sg->nents);
 		kfree(map_sg);
 		return NULL;
 	}
@@ -421,14 +512,17 @@ static int kvm_arm_smmu_add_deferred_map_sg(struct iommu_map_cookie_sg *cookie,
 {
 	struct kvm_arm_smmu_map_sg *map_sg = container_of(cookie, struct kvm_arm_smmu_map_sg,
 							  cookie);
-	struct kvm_iommu_sg *sg = map_sg->sg;
+	struct pkvm_iommu_sg *sg = map_sg->sg;
 	struct kvm_arm_smmu_domain *kvm_smmu_domain = to_kvm_smmu_domain(map_sg->cookie.domain);
 	size_t mapped;
 
+	if (!kvm_smmu_domain->smmu)
+		return -ENODEV;
+
 	/* Out of space, flush the list. */
 	if (map_sg->nents == map_sg->ptr) {
-		mapped = kvm_iommu_map_sg(kvm_smmu_domain->id, sg, map_sg->iova,
-					  map_sg->ptr, map_sg->prot, map_sg->gfp);
+		mapped = pkvm_iommu_map_sg(kvm_smmu_domain->id, sg, map_sg->iova,
+					   map_sg->ptr, map_sg->prot, map_sg->gfp);
 		/*
 		 * Something went wrong, undo the mappings from the current sg list,
 		 * leaving total mapped as it would be unmapped from core code as
@@ -462,16 +556,16 @@ static size_t kvm_arm_smmu_consume_deferred_map_sg(struct iommu_map_cookie_sg *c
 {
 	struct kvm_arm_smmu_map_sg *map_sg = container_of(cookie, struct kvm_arm_smmu_map_sg,
 							  cookie);
-	struct kvm_iommu_sg *sg = map_sg->sg;
+	struct pkvm_iommu_sg *sg = map_sg->sg;
 	size_t total_mapped = map_sg->total_mapped;
 	struct kvm_arm_smmu_domain *kvm_smmu_domain = to_kvm_smmu_domain(map_sg->cookie.domain);
 
 	/* Might be cleared from error path. */
 	if (map_sg->ptr)
-		total_mapped += kvm_iommu_map_sg(kvm_smmu_domain->id, sg, map_sg->iova,
-						 map_sg->ptr, map_sg->prot, map_sg->gfp);
-	kvm_iommu_unshare_hyp_sg(sg, map_sg->nents);
-	kvm_iommu_sg_free(sg, map_sg->nents);
+		total_mapped += pkvm_iommu_map_sg(kvm_smmu_domain->id, sg, map_sg->iova,
+						  map_sg->ptr, map_sg->prot, map_sg->gfp);
+	pkvm_iommu_unshare_hyp_sg(sg, map_sg->nents);
+	pkvm_iommu_sg_free(sg, map_sg->nents);
 	kfree(map_sg);
 	return total_mapped;
 }
@@ -484,16 +578,18 @@ static struct iommu_ops kvm_arm_smmu_ops = {
 	.get_resv_regions	= arm_smmu_get_resv_regions,
 	.probe_device		= kvm_arm_smmu_probe_device,
 	.release_device		= kvm_arm_smmu_release_device,
+	.release_domain		= &kvm_arm_smmu_blocked_domain,
 	.owner			= THIS_MODULE,
 	.domain_alloc_paging	= kvm_arm_smmu_domain_alloc_paging,
 	.blocked_domain		= &kvm_arm_smmu_blocked_domain,
 	.def_domain_type	= kvm_arm_smmu_def_domain_type,
-	.default_domain_ops 	=  &(const struct iommu_domain_ops) {
+	.default_domain_ops	= &(const struct iommu_domain_ops) {
 		.attach_dev	= kvm_arm_smmu_attach_dev,
 		.set_dev_pasid	= kvm_arm_smmu_attach_dev_pasid,
 		.iova_to_phys	= kvm_arm_smmu_iova_to_phys,
 		.map_pages	= kvm_arm_smmu_map_pages,
 		.unmap_pages	= kvm_arm_smmu_unmap_pages,
+		.flush_iotlb_all = kvm_arm_smmu_flush_iotlb_all,
 		.free		= kvm_arm_smmu_free_domain,
 		.alloc_cookie_sg = kvm_arm_smmu_alloc_cookie_sg,
 		.add_deferred_map_sg = kvm_arm_smmu_add_deferred_map_sg,
@@ -505,6 +601,7 @@ static bool kvm_arm_smmu_validate_features(struct arm_smmu_device *smmu)
 {
 	unsigned int required_features =
 		ARM_SMMU_FEAT_TT_LE |
+		ARM_SMMU_FEAT_TRANS_S1 |
 		ARM_SMMU_FEAT_TRANS_S2;
 	unsigned int forbidden_features =
 		ARM_SMMU_FEAT_STALL_FORCE;
@@ -517,10 +614,16 @@ static bool kvm_arm_smmu_validate_features(struct arm_smmu_device *smmu)
 		ARM_SMMU_FEAT_TRANS_S1		|
 		ARM_SMMU_FEAT_TRANS_S2		|
 		ARM_SMMU_FEAT_VAX		|
-		ARM_SMMU_FEAT_RANGE_INV;
+		ARM_SMMU_FEAT_RANGE_INV		|
+		ARM_SMMU_FEAT_ATTR_TYPES_OVR;
 
 	if (smmu->options & ARM_SMMU_OPT_PAGE0_REGS_ONLY) {
 		dev_err(smmu->dev, "unsupported layout\n");
+		return false;
+	}
+
+	if (static_branch_unlikely(&arm_smmu_erratum_repeat_tlbi_cfgi_key)) {
+		dev_err(smmu->dev, "unsupported erratum (repeat tlbi)\n");
 		return false;
 	}
 
@@ -549,6 +652,7 @@ static irqreturn_t kvm_arm_smmu_evt_handler(int irq, void *dev)
 	struct host_arm_smmu_device *host_smmu = smmu_to_host(smmu);
 	bool has_pd = host_smmu->power_domain.type != KVM_POWER_DOMAIN_NONE;
 
+	/* Threaded, so the SMMU can be resumed to drain the queue. */
 	if (has_pd) {
 		ret = pm_runtime_resume_and_get(smmu->dev);
 		if (ret < 0) {
@@ -557,7 +661,7 @@ static irqreturn_t kvm_arm_smmu_evt_handler(int irq, void *dev)
 		}
 	}
 
-	irq_ret = arm_smmu_evtq_common(irq, dev, arm_smmu_handle_event);
+	irq_ret = arm_smmu_evtq_common(irq, dev, arm_smmu_handle_event, NULL);
 
 	if (has_pd)
 		pm_runtime_put(smmu->dev);
@@ -579,6 +683,7 @@ static irqreturn_t kvm_arm_smmu_gerror_handler(int irq, void *dev)
 	struct host_arm_smmu_device *host_smmu = smmu_to_host(smmu);
 	bool has_pd = host_smmu->power_domain.type != KVM_POWER_DOMAIN_NONE;
 
+	/* Hard IRQ context, the SMMU cannot be resumed from here. */
 	if (has_pd) {
 		ret = pm_runtime_get_if_active(smmu->dev);
 		if (ret <= 0) {
@@ -646,6 +751,9 @@ static int kvm_arm_smmu_device_reset(struct host_arm_smmu_device *host_smmu)
 				  kvm_arm_smmu_evt_handler,
 				  kvm_arm_smmu_gerror_handler,
 				  kvm_arm_smmu_pri_handler);
+	if (ret)
+		dev_err(smmu->dev, "Failed to setup irq handlers %d\n", ret);
+
 	return 0;
 }
 
@@ -700,6 +808,8 @@ static int kvm_arm_smmu_probe(struct platform_device *pdev)
 		return ret;
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!res)
+		return -EINVAL;
 	size = resource_size(res);
 	if (size < SZ_128K) {
 		dev_err(dev, "unsupported MMIO region size (%pr)\n", res);
@@ -721,6 +831,12 @@ static int kvm_arm_smmu_probe(struct platform_device *pdev)
 	if (!kvm_arm_smmu_validate_features(smmu))
 		return -ENODEV;
 
+	/* The common code capped the command queue at the hardware maximum */
+	smmu->cmdq.q.llq.max_n_shift =
+		arm_smmu_queue_max_n_shift(smmu->cmdq.q.llq.max_n_shift,
+					   CMDQ_ENT_SZ_SHIFT,
+					   min(CMDQ_MAX_SZ_SHIFT, cmdq_max_n_shift));
+
 	ret = arm_smmu_init_one_queue(smmu, &smmu->cmdq.q, smmu->base,
 				      ARM_SMMU_CMDQ_PROD, ARM_SMMU_CMDQ_CONS,
 				      CMDQ_ENT_DWORDS, "cmdq");
@@ -737,12 +853,11 @@ static int kvm_arm_smmu_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	mutex_init(&smmu->streams_mutex);
-
 	ret = kvm_arm_smmu_device_reset(host_smmu);
 	if (ret)
 		return ret;
 
+	mutex_init(&smmu->streams_mutex);
 	platform_set_drvdata(pdev, smmu);
 
 	if (host_smmu->power_domain.type != KVM_POWER_DOMAIN_NONE) {
@@ -763,6 +878,9 @@ static int kvm_arm_smmu_probe(struct platform_device *pdev)
 	hyp_smmu->common.mmio_addr = host_smmu->ioaddr;
 	hyp_smmu->common.mmio_size = size;
 	hyp_smmu->common.features = smmu->features;
+	hyp_smmu->common.options = smmu->options;
+	hyp_smmu->asid_bits = smmu->asid_bits;
+	hyp_smmu->vmid_bits = smmu->vmid_bits;
 	hyp_smmu->ssid_bits = smmu->ssid_bits;
 	hyp_smmu->evtq = smmu->evtq.q;
 	hyp_smmu->power_domain = host_smmu->power_domain;
@@ -783,8 +901,8 @@ static void kvm_arm_smmu_remove(struct platform_device *pdev)
 	arm_smmu_device_disable(smmu);
 	arm_smmu_update_gbpa(smmu, host_smmu->boot_gbpa, GBPA_ABORT);
 	if (host_smmu->power_domain.type != KVM_POWER_DOMAIN_NONE) {
-		pm_runtime_disable(&pdev->dev);
 		pm_runtime_set_suspended(&pdev->dev);
+		pm_runtime_disable(&pdev->dev);
 	}
 	arm_smmu_unregister_iommu(smmu);
 }
@@ -822,6 +940,7 @@ static struct platform_driver kvm_arm_smmu_driver = {
 	.driver = {
 		.name = "kvm-arm-smmu-v3",
 		.of_match_table = arm_smmu_of_match,
+		.suppress_bind_attrs	= true,
 		.pm = &kvm_arm_smmu_pm_ops,
 	},
 	.remove = kvm_arm_smmu_remove,
@@ -873,7 +992,7 @@ static int kvm_arm_smmu_v3_post_init(void)
 	if (!kvm_arm_smmu_count)
 		return 0;
 	WARN_ON(driver_for_each_device(&kvm_arm_smmu_driver.driver, NULL,
-		NULL, smmu_fin_device));
+				       NULL, smmu_fin_device));
 	return 0;
 }
 
@@ -906,7 +1025,7 @@ static int kvm_arm_smmu_v3_init_drv(void)
 	kvm_hyp_arm_smmu_v3_pv_smmus = kvm_arm_smmu_array;
 	kvm_hyp_arm_smmu_v3_pv_count = kvm_arm_smmu_count;
 
-	ret = kvm_iommu_register_hyp_ops(ksym_ref_addr_nvhe(smmu_pv_ops), &hyp_drv_id);
+	ret = pkvm_iommu_register_hyp_ops(ksym_ref_addr_nvhe(smmu_pv_ops), &hyp_drv_id);
 	if (ret)
 		goto err_free;
 
@@ -916,86 +1035,37 @@ err_free:
 	return ret;
 }
 
-static int kvm_arm_smmu_v3_id(struct device *dev)
-{
-	struct arm_smmu_device *smmu = dev_get_drvdata(dev);
-	struct host_arm_smmu_device *host_smmu = smmu_to_host(smmu);
-
-	return host_smmu->id;
-}
-
-static int kvm_arm_v3_id_by_of(struct device_node *np, pkvm_handle_t *out_id)
-{
-	struct device *dev;
-
-	dev = driver_find_device_by_of_node(&kvm_arm_smmu_driver.driver, np);
-	if (!dev)
-		return -ENODEV;
-
-	*out_id = kvm_arm_smmu_v3_id(dev);
-	put_device(dev);
-	return 0;
-}
-
-static int kvm_arm_smmu_v3_num_ids(struct device *dev)
-{
-	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
-
-	if (!fwspec)
-		return 0;
-
-	return fwspec->num_ids;
-}
-
-static int kvm_arm_smmu_v3_device_id(struct device *dev, u32 idx,
-				     pkvm_handle_t *out_iommu, u32 *out_sid)
-{
-	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
-	struct arm_smmu_master *master = dev_iommu_priv_get(dev);
-
-	if (!fwspec || !master)
-		return -ENODEV;
-	if (idx >= fwspec->num_ids)
-		return -ENOENT;
-
-	*out_sid = fwspec->ids[idx];
-	*out_iommu = kvm_arm_smmu_v3_id(master->smmu->dev);
-	return 0;
-}
-
-static struct kvm_iommu_driver kvm_smmu_v3_ops = {
+static struct pkvm_iommu_driver kvm_smmu_v3_ops = {
 	.init_driver = kvm_arm_smmu_v3_init_drv,
-	.get_iommu_id_by_of = kvm_arm_v3_id_by_of,
-	.get_device_iommu_num_ids = kvm_arm_smmu_v3_num_ids,
-	.get_device_iommu_id = kvm_arm_smmu_v3_device_id,
 };
 
 static int kvm_arm_smmu_v3_register(void)
 {
+	size_t nr_pages = smmu_hyp_pgt_pages();
 	int ret;
 
-	if (!is_protected_kvm_enabled())
+	if (!is_protected_kvm_enabled() || !nr_pages)
 		return 0;
 
 	ret = kvm_arm_smmu_array_alloc();
 	if (ret || !kvm_arm_smmu_count)
 		return ret;
 
-	ret = kvm_iommu_register_driver(&kvm_smmu_v3_ops, smmu_hyp_pgt_pages());
+	ret = pkvm_iommu_register_driver(&kvm_smmu_v3_ops, nr_pages);
 	if (ret)
 		kvm_arm_smmu_array_free();
 	return ret;
-};
+}
 
 /*
- * Register must be run before de-privliage before kvm_iommu_init_driver
- * for module case, it should be loaded using pKVM early loading which
- * loads it before this point.
- * For builtin drivers we use core_initcall
+ * Register must run before de-privilege, before pkvm_iommu_init_driver().
+ * A module must be loaded through the pKVM early loading, which loads it
+ * before this point. Built-in drivers use core_initcall.
  */
 #ifdef MODULE
 module_init(kvm_arm_smmu_v3_register);
 #else
 core_initcall(kvm_arm_smmu_v3_register);
 #endif
-MODULE_LICENSE("GPL v2");
+MODULE_DESCRIPTION("pKVM SMMUv3 para-virtual IOMMU driver");
+MODULE_LICENSE("GPL");

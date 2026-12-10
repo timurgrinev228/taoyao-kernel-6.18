@@ -11,41 +11,35 @@
  * mechanism for vendor modules to hook and extend functionality
  */
 struct ufs_hba;
-struct request;
 struct ufshcd_lrb;
 struct scsi_cmnd;
 struct cq_entry;
 struct uic_command;
 
 DECLARE_HOOK(android_vh_ufs_fill_prdt,
-	TP_PROTO(struct ufs_hba *hba, struct ufshcd_lrb *lrbp,
+	TP_PROTO(struct ufs_hba *hba, struct scsi_cmnd *cmd,
 		 unsigned int segments, int *err),
-	TP_ARGS(hba, lrbp, segments, err));
-
-DECLARE_RESTRICTED_HOOK(android_rvh_ufs_complete_init,
-			TP_PROTO(struct ufs_hba *hba),
-			TP_ARGS(hba), 1);
+	TP_ARGS(hba, cmd, segments, err));
 
 DECLARE_RESTRICTED_HOOK(android_rvh_ufs_reprogram_all_keys,
 			TP_PROTO(struct ufs_hba *hba, int *err),
 			TP_ARGS(hba, err), 1);
 
 DECLARE_HOOK(android_vh_ufs_prepare_command,
-	TP_PROTO(struct ufs_hba *hba, struct request *rq,
-		 struct ufshcd_lrb *lrbp, int *err),
-	TP_ARGS(hba, rq, lrbp, err));
+	TP_PROTO(struct ufs_hba *hba, struct scsi_cmnd *cmd, int *err),
+	TP_ARGS(hba, cmd, err));
 
 DECLARE_HOOK(android_vh_ufs_update_sysfs,
 	TP_PROTO(struct ufs_hba *hba),
 	TP_ARGS(hba));
 
 DECLARE_HOOK(android_vh_ufs_send_command,
-	TP_PROTO(struct ufs_hba *hba, struct ufshcd_lrb *lrbp),
-	TP_ARGS(hba, lrbp));
+	TP_PROTO(struct ufs_hba *hba, struct scsi_cmnd *cmd),
+	TP_ARGS(hba, cmd));
 
 DECLARE_HOOK(android_vh_ufs_compl_command,
-	TP_PROTO(struct ufs_hba *hba, struct ufshcd_lrb *lrbp),
-	TP_ARGS(hba, lrbp));
+	TP_PROTO(struct ufs_hba *hba, struct scsi_cmnd *cmd),
+	TP_ARGS(hba, cmd));
 
 struct uic_command;
 DECLARE_HOOK(android_vh_ufs_send_uic_command,
@@ -60,11 +54,6 @@ DECLARE_HOOK(android_vh_ufs_send_tm_command,
 DECLARE_HOOK(android_vh_ufs_check_int_errors,
 	TP_PROTO(struct ufs_hba *hba, bool queue_eh_work),
 	TP_ARGS(hba, queue_eh_work));
-
-struct scsi_device;
-DECLARE_HOOK(android_vh_ufs_update_sdev,
-	TP_PROTO(struct scsi_device *sdev),
-	TP_ARGS(sdev));
 
 DECLARE_HOOK(android_vh_ufs_eh_timed_out,
 	TP_PROTO(struct ufs_hba *hba, struct scsi_cmnd *scmd),
@@ -85,10 +74,6 @@ DECLARE_HOOK(android_vh_ufs_wait_for_uic_cmd,
 DECLARE_HOOK(android_vh_ufs_transfer_rsp_status,
 	TP_PROTO(struct ufs_hba *hba, struct ufshcd_lrb *lrbp, struct cq_entry *cqe, int result),
 	TP_ARGS(hba, lrbp, cqe, result));
-
-DECLARE_HOOK(android_vh_ufs_use_threaded_intr,
-	TP_PROTO(struct ufs_hba *hba, bool *use_threaded),
-	TP_ARGS(hba, use_threaded));
 
 DECLARE_HOOK(android_vh_ufs_mcq_cleanup,
 	TP_PROTO(struct ufs_hba *hba, int task_tag, bool start),

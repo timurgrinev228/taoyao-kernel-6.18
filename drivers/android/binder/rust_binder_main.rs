@@ -6,17 +6,12 @@
 
 #![crate_name = "rust_binder"]
 #![recursion_limit = "256"]
-#![allow(
-    clippy::as_underscore,
-    clippy::ref_as_ptr,
-    clippy::ptr_as_ptr,
-    clippy::cast_lossless
-)]
 
 use kernel::{
     bindings::{self, seq_file},
     fs::File,
     list::{ListArc, ListArcSafe, ListLinksSelfPtr, TryNewListArc},
+    module::this_module,
     prelude::*,
     seq_file::SeqFile,
     seq_print,
@@ -94,30 +89,17 @@ module! {
 }
 
 use kernel::bindings::rust_binder_layout;
-const RUST_BINDER_LAYOUT: rust_binder_layout = rust_binder_layout {
+#[no_mangle]
+static RUST_BINDER_LAYOUT: rust_binder_layout = rust_binder_layout {
     t: transaction::TRANSACTION_LAYOUT,
-    th: thread::THREAD_LAYOUT,
     p: process::PROCESS_LAYOUT,
     n: node::NODE_LAYOUT,
-    __kabi_reserved_backport0: 0,
-    __kabi_reserved_backport1: 0,
-    __kabi_reserved_backport2: 0,
-    __kabi_reserved_backport3: 0,
-    __kabi_reserved_backport4: 0,
-    __kabi_reserved_backport5: 0,
-    __kabi_reserved_backport6: 0,
-    __kabi_reserved_backport7: 0,
 };
 
 fn next_debug_id() -> usize {
     static NEXT_DEBUG_ID: Atomic<usize> = Atomic::new(0);
 
-    loop {
-        let id = NEXT_DEBUG_ID.fetch_add(1, Relaxed);
-        if id != 0 {
-            return id;
-        }
-    }
+    NEXT_DEBUG_ID.fetch_add(1, Relaxed)
 }
 
 /// Provides a single place to write Binder return values via the
@@ -318,11 +300,16 @@ fn ptr_align(value: usize) -> Option<usize> {
     Some(value.checked_add(size)? & !size)
 }
 
+fn u64_align(value: usize) -> Option<usize> {
+    let size = size_of::<u64>() - 1;
+    Some(value.checked_add(size)? & !size)
+}
+
 // SAFETY: We call register in `init`.
 static BINDER_SHRINKER: Shrinker = unsafe { Shrinker::new() };
 
 struct BinderModule {
-    _netlink: Option<kernel::net::netlink::Registration>,
+    _netlink: kernel::net::netlink::Registration,
 }
 
 impl kernel::Module for BinderModule {
@@ -330,37 +317,13 @@ impl kernel::Module for BinderModule {
         // SAFETY: The module initializer never runs twice, so we only call this once.
         unsafe { crate::context::CONTEXTS.init() };
 
-        // SAFETY: Nobody will access this except through tracepoints triggered by this driver, so
-        // currently safe to write.
-        unsafe { bindings::RUST_BINDER_LAYOUT = RUST_BINDER_LAYOUT };
-
-        // SAFETY: This just accesses global booleans.
-        #[cfg(CONFIG_ANDROID_BINDER_IPC)]
-        unsafe {
-            let unload = kernel::error::to_result(bindings::binder_try_unload_builtin());
-            if let Err(unload) = unload {
-                if unload != EPERM {
-                    pr_err!("Failed to load Rust Binder.\n");
-                }
-                bindings::binder_remove_trace_events(_module.as_ptr());
-                return Ok(Self { _netlink: None });
-            }
-        }
-
-        pr_warn!("Loaded Rust Binder.");
-
-        crate::transaction::TRANSACTION_LOG.init()?;
-        crate::transaction::FAILED_TRANSACTION_LOG.init()?;
-
         let netlink = crate::netlink::BINDER_NL_FAMILY.register()?;
-        BINDER_SHRINKER.register(kernel::c_str!("android-binder"))?;
+        BINDER_SHRINKER.register(c"android-binder")?;
 
         // SAFETY: The module is being loaded, so we can initialize binderfs.
         unsafe { kernel::error::to_result(binderfs::init_rust_binderfs())? };
 
-        Ok(Self {
-            _netlink: Some(netlink),
-        })
+        Ok(Self { _netlink: netlink })
     }
 }
 
@@ -374,20 +337,16 @@ unsafe impl<T> Sync for AssertSync<T> {}
 #[no_mangle]
 #[used]
 pub static rust_binder_fops: AssertSync<kernel::bindings::file_operations> = {
-    // SAFETY: All zeroes is safe for the `file_operations` type.
-    let zeroed_ops = unsafe { core::mem::MaybeUninit::zeroed().assume_init() };
-
     let ops = kernel::bindings::file_operations {
-        owner: THIS_MODULE.as_ptr(),
+        owner: this_module::<LocalModule>().as_ptr(),
         poll: Some(rust_binder_poll),
         unlocked_ioctl: Some(rust_binder_ioctl),
-        #[cfg(CONFIG_COMPAT)]
-        compat_ioctl: Some(bindings::compat_ptr_ioctl),
+        compat_ioctl: bindings::compat_ptr_ioctl,
         mmap: Some(rust_binder_mmap),
         open: Some(rust_binder_open),
         release: Some(rust_binder_release),
         flush: Some(rust_binder_flush),
-        ..zeroed_ops
+        ..pin_init::zeroed()
     };
     AssertSync(ops)
 };
@@ -446,7 +405,10 @@ unsafe extern "C" fn rust_binder_open(
     match unsafe { BinderfsProcFile::new(inode, process.task.pid()) } {
         Ok(Some(file)) => process.inner.lock().binderfs_file = Some(file),
         Ok(None) => { /* pid already exists */ }
-        Err(err) => return err.to_errno(),
+        Err(err) => {
+            process.ctx.deregister_process(&process);
+            return err.to_errno();
+        }
     }
 
     // SAFETY: This file is associated with Rust binder, so we own the `private_data` field.
@@ -478,7 +440,7 @@ unsafe extern "C" fn rust_binder_ioctl(
     // SAFETY: We previously set `private_data` in `rust_binder_open`.
     let f = unsafe { Arc::<Process>::borrow((*file).private_data) };
     // SAFETY: The caller ensures that the file is valid.
-    match Process::ioctl(f, unsafe { File::from_raw_file(file) }, cmd as _, arg as _) {
+    match Process::ioctl(f, unsafe { File::from_raw_file(file) }, cmd, arg) {
         Ok(()) => 0,
         Err(err) => err.to_errno() as isize,
     }
@@ -588,7 +550,7 @@ unsafe extern "C" fn rust_binder_proc_show(
     _: *mut kernel::ffi::c_void,
 ) -> kernel::ffi::c_int {
     // SAFETY: Accessing the private field of `seq_file` is okay.
-    let pid = (unsafe { (*ptr).private }) as usize as Pid;
+    let pid = unsafe { (*ptr).private }.addr() as Pid;
     // SAFETY: The caller ensures that the pointer is valid and exclusive for the duration in which
     // this method is called.
     let m = unsafe { SeqFile::from_raw(ptr) };
@@ -630,28 +592,7 @@ unsafe extern "C" fn rust_binder_transactions_hashed_show(
     0
 }
 
-/// # Safety
-/// Only called by binderfs.
-#[no_mangle]
-unsafe extern "C" fn rust_binder_transaction_log_show(
-    ptr: *mut seq_file,
-    _: *mut kernel::ffi::c_void,
-) -> kernel::ffi::c_int {
-    // SAFETY: Accessing the private field of `seq_file` is okay.
-    let is_failed = !unsafe { (*ptr).private }.is_null();
-    // SAFETY: The caller ensures that the pointer is valid and exclusive for the duration in which
-    // this method is called.
-    let m = unsafe { SeqFile::from_raw(ptr) };
-    let log = if is_failed {
-        &transaction::FAILED_TRANSACTION_LOG
-    } else {
-        &transaction::TRANSACTION_LOG
-    };
-    log.debug_print(m);
-    0
-}
-
-fn rust_binder_transactions_show_impl(m: &SeqFile, hashed: bool) -> Result {
+fn rust_binder_transactions_show_impl(m: &SeqFile, hashed: bool) -> Result<()> {
     seq_print!(m, "binder transactions:\n");
     let contexts = context::get_all_contexts()?;
     for ctx in contexts {
