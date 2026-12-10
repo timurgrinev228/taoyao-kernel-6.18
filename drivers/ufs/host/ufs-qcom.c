@@ -3053,7 +3053,28 @@ static struct platform_driver ufs_qcom_pltform = {
 		.acpi_match_table = ACPI_PTR(ufs_qcom_acpi_match),
 	},
 };
-module_platform_driver(ufs_qcom_pltform);
+
+static int __init ufs_qcom_pltform_init(void)
+{
+	struct device_node *np;
+	int ret;
+
+	np = of_find_compatible_node(NULL, NULL, "qcom,ufshc");
+	pr_info("TAOYAO-DBG ufs init: node=%pOF available=%d\n", np,
+		np ? of_device_is_available(np) : 0);
+	of_node_put(np);
+
+	ret = platform_driver_register(&ufs_qcom_pltform);
+	pr_info("TAOYAO-DBG ufs init: register ret=%d\n", ret);
+	return ret;
+}
+
+static void __exit ufs_qcom_pltform_exit(void)
+{
+	platform_driver_unregister(&ufs_qcom_pltform);
+}
+module_init(ufs_qcom_pltform_init);
+module_exit(ufs_qcom_pltform_exit);
 
 MODULE_DESCRIPTION("Qualcomm UFS host controller driver");
 MODULE_LICENSE("GPL v2");
