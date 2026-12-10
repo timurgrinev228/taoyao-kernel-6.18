@@ -1141,6 +1141,16 @@ static void ucsi_partner_change(struct ucsi_connector *con)
 			con->num, u_role);
 }
 
+/*
+ * The PPM may report UCSI 1.x while the core caches a 152-bit status bitmap.
+ * Clamp the transfer to the version limit, otherwise GET_CONNECTOR_STATUS is
+ * rejected with -EINVAL before it ever reaches the PPM.
+ */
+static size_t ucsi_conn_status_size(struct ucsi_connector *con)
+{
+	return min(sizeof(con->status), UCSI_MAX_DATA_LENGTH(con->ucsi));
+}
+
 static int ucsi_check_connection(struct ucsi_connector *con)
 {
 	u8 prev_conn, prev_pflags, prev_ptype;
@@ -1152,7 +1162,7 @@ static int ucsi_check_connection(struct ucsi_connector *con)
 	prev_ptype = UCSI_CONSTAT(con, PARTNER_TYPE);
 
 	command = UCSI_GET_CONNECTOR_STATUS | UCSI_CONNECTOR_NUMBER(con->num);
-	ret = ucsi_send_command(con->ucsi, command, &con->status, sizeof(con->status));
+	ret = ucsi_send_command(con->ucsi, command, &con->status, ucsi_conn_status_size(con));
 	if (ret < 0) {
 		dev_err(con->ucsi->dev, "GET_CONNECTOR_STATUS failed (%d)\n", ret);
 		return ret;
@@ -1237,7 +1247,7 @@ static void ucsi_handle_connector_change(struct work_struct *work)
 	command = UCSI_GET_CONNECTOR_STATUS | UCSI_CONNECTOR_NUMBER(con->num);
 
 	ret = ucsi_send_command_common(ucsi, command, &con->status,
-				       sizeof(con->status), true);
+				       ucsi_conn_status_size(con), true);
 	if (ret < 0) {
 		dev_err(ucsi->dev, "%s: GET_CONNECTOR_STATUS failed (%d)\n",
 			__func__, ret);
@@ -1526,7 +1536,7 @@ static int ucsi_dr_swap(struct typec_port *port, enum typec_data_role role)
 					  UCSI_CONNECTOR_NUMBER(con->num);
 				ret = ucsi_send_command(con->ucsi, command,
 							&con->status,
-							sizeof(con->status));
+							ucsi_conn_status_size(con));
 				if (ret >= 0) {
 					if (con->ucsi->ops->connector_status)
 						con->ucsi->ops->connector_status(con);
@@ -1595,7 +1605,7 @@ static int ucsi_dr_swap(struct typec_port *port, enum typec_data_role role)
 				  UCSI_CONNECTOR_NUMBER(con->num);
 			ret = ucsi_send_command(con->ucsi, command,
 						&con->status,
-						sizeof(con->status));
+						ucsi_conn_status_size(con));
 			if (ret >= 0 && con->ucsi->ops->connector_status)
 				con->ucsi->ops->connector_status(con);
 		} else {
@@ -1655,7 +1665,7 @@ static int ucsi_pr_swap(struct typec_port *port, enum typec_role role)
 			  UCSI_CONNECTOR_NUMBER(con->num);
 		if (con->partner &&
 		    ucsi_send_command(con->ucsi, command, &con->status,
-				      sizeof(con->status)) >= 0) {
+				      ucsi_conn_status_size(con)) >= 0) {
 			if (con->ucsi->ops->connector_status)
 				con->ucsi->ops->connector_status(con);
 			cur_role = !!(UCSI_CONSTAT(con, PWR_DIR));
@@ -1805,7 +1815,7 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 
 	/* Get the status */
 	command = UCSI_GET_CONNECTOR_STATUS | UCSI_CONNECTOR_NUMBER(con->num);
-	ret = ucsi_send_command(ucsi, command, &con->status, sizeof(con->status));
+	ret = ucsi_send_command(ucsi, command, &con->status, ucsi_conn_status_size(con));
 	if (ret < 0) {
 		dev_err(ucsi->dev, "con%d: failed to get status\n", con->num);
 		ret = 0;
