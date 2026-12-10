@@ -3454,6 +3454,30 @@ static const struct of_device_id gcc_sc7280_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, gcc_sc7280_match_table);
 
+static void fixup_for_yupik(void)
+{
+	/*
+	 * Below clocks not needed, thus mark them NULL.
+	 */
+	gcc_sc7280_desc.clks[GCC_QSPI_CNOC_PERIPH_AHB_CLK] = NULL;
+	gcc_sc7280_desc.clks[GCC_QSPI_CORE_CLK] = NULL;
+	gcc_sc7280_desc.clks[GCC_QSPI_CORE_CLK_SRC] = NULL;
+	gcc_sc7280_desc.clks[GCC_CFG_NOC_LPASS_CLK] = NULL;
+	gcc_sc7280_desc.clks[GCC_MSS_GPLL0_MAIN_DIV_CLK_SRC] = NULL;
+	gcc_sc7280_desc.clks[GCC_MSS_CFG_AHB_CLK] = NULL;
+	gcc_sc7280_desc.clks[GCC_MSS_OFFLINE_AXI_CLK] = NULL;
+	gcc_sc7280_desc.clks[GCC_MSS_SNOC_AXI_CLK] = NULL;
+	gcc_sc7280_desc.clks[GCC_MSS_Q6_MEMNOC_AXI_CLK] = NULL;
+	gcc_sc7280_desc.clks[GCC_MSS_Q6SS_BOOT_CLK_SRC] = NULL;
+	gcc_sc7280_desc.clks[GCC_SEC_CTRL_CLK_SRC] = NULL;
+	gcc_sc7280_desc.clks[GCC_WPSS_AHB_CLK] = NULL;
+	gcc_sc7280_desc.clks[GCC_WPSS_AHB_BDG_MST_CLK] = NULL;
+	gcc_sc7280_desc.clks[GCC_WPSS_RSCP_CLK] = NULL;
+
+	gcc_sc7280_desc.gdscs = NULL;
+	gcc_sc7280_desc.num_gdscs = 0;
+}
+
 static int gcc_sc7280_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
@@ -3480,6 +3504,8 @@ static int gcc_sc7280_probe(struct platform_device *pdev)
 			ARRAY_SIZE(gcc_dfs_clocks));
 	if (ret)
 		return ret;
+
+	fixup_for_yupik();
 
 	return qcom_cc_really_probe(&pdev->dev, &gcc_sc7280_desc, regmap);
 }
