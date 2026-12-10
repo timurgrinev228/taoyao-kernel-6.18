@@ -3062,10 +3062,16 @@ static int __init ufs_qcom_pltform_init(void)
 	np = of_find_compatible_node(NULL, NULL, "qcom,ufshc");
 	pr_info("TAOYAO-DBG ufs init: node=%pOF available=%d\n", np,
 		np ? of_device_is_available(np) : 0);
-	of_node_put(np);
 
 	ret = platform_driver_register(&ufs_qcom_pltform);
 	pr_info("TAOYAO-DBG ufs init: register ret=%d\n", ret);
+	if (np) {
+		struct platform_device *pd = of_find_device_by_node(np);
+		pr_info("TAOYAO-DBG ufs init: pdev=%s driver=%s\n",
+			pd ? dev_name(&pd->dev) : "none",
+			(pd && pd->dev.driver) ? pd->dev.driver->name : "none");
+	}
+	of_node_put(np);
 	return ret;
 }
 
