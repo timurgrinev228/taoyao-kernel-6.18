@@ -470,17 +470,3 @@ config INTERCONNECT_QCOM_X1E80100
 
 config INTERCONNECT_QCOM_SMD_RPM
 	tristate
-
-config INTERCONNECT_QCOM_YUPIK
-	tristate "Qualcomm Yupik interconnect driver"
-	depends on INTERCONNECT_QCOM_RPMH_POSSIBLE
-	depends on ARM64 || COMPILE_TEST
-	select INTERCONNECT_QCOM_BCM_VOTER
-	select INTERCONNECT_QCOM_RPMH
-	select INTERCONNECT_QCOM_QOS
-	help
-	  This is a driver for the Qualcomm Technologies, Inc. Network-on-Chip
-	  on yupik-based platforms.
-
-config INTERCONNECT_QCOM_QOS
-	tristate

@@ -100,6 +100,3 @@ obj-$(CONFIG_INTERCONNECT_QCOM_SM8650) += qnoc-sm8650.o
 obj-$(CONFIG_INTERCONNECT_QCOM_SM8750) += qnoc-sm8750.o
 obj-$(CONFIG_INTERCONNECT_QCOM_X1E80100) += qnoc-x1e80100.o
 obj-$(CONFIG_INTERCONNECT_QCOM_SMD_RPM) += icc-smd-rpm.o
-obj-$(CONFIG_INTERCONNECT_QCOM_YUPIK) += qnoc-yupik.o
-qnoc-yupik-objs += yupik.o
-obj-$(CONFIG_INTERCONNECT_QCOM_QOS) += qnoc-qos.o
