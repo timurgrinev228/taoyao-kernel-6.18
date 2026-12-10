@@ -507,6 +507,10 @@ struct ucsi {
 	unsigned long quirks;
 #define UCSI_NO_PARTNER_PDOS	BIT(0)	/* Don't read partner's PDOs */
 #define UCSI_DELAY_DEVICE_PDOS	BIT(1)	/* Reading PDOs fails until the parter is in PD mode */
+/* Vendor quirk (high bit, clear of upstream ones): no "ucsi-source-psy" port supply */
+#define UCSI_NO_PORT_PSY	BIT(16)
+/* Vendor quirk: QTI PMIC GLink UCSI v1.x PPM firmware */
+#define UCSI_QTI_PPM_V1		BIT(17)
 
 /* USB4 connection can imply that USB communcation is supported */
 #define UCSI_USB4_IMPLIES_USB	BIT(2)
