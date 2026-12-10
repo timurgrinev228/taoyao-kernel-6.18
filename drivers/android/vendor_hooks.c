@@ -38,6 +38,7 @@
 #include <trace/hooks/pci.h>
 #include <trace/hooks/pm_domain.h>
 #include <trace/hooks/power.h>
+#include <trace/hooks/sound.h>
 #include <trace/hooks/printk.h>
 #include <trace/hooks/psi.h>
 #include <trace/hooks/reboot.h>
@@ -201,5 +202,6 @@ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_ufs_wait_for_uic_cmd);
 EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_use_amu_fie);
 EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_watchdog_timer_softlockup);
 EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_workingset_memcg_refault_skip_account);
+EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_snd_pcm_check_no_buffer);
 EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_wq_lockup_pool);
 /* keep-sorted end */

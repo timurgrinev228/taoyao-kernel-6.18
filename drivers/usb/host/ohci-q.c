@@ -971,7 +971,7 @@ static void update_done_list(struct ohci_hcd *ohci)
 
 /*-------------------------------------------------------------------------*/
 
-/* there are some urbs/eds to unlink; called in_irq(), with HCD locked */
+/* there are some urbs/eds to unlink; called in_hardirq(), with HCD locked */
 static void finish_unlinks(struct ohci_hcd *ohci)
 {
 	unsigned	tick = ohci_frame_no(ohci);

@@ -17,7 +17,9 @@
 #include <linux/proc_ns.h>
 #include <linux/pseudo_fs.h>
 #include <linux/ptrace.h>
+#include <linux/sched.h>
 #include <linux/seq_file.h>
+#include <linux/string.h>
 #include <uapi/linux/pidfd.h>
 #include <linux/ipc_namespace.h>
 #include <linux/time_namespace.h>
@@ -318,10 +320,18 @@ static __poll_t pidfd_poll(struct file *file, struct poll_table_struct *pts)
 	 */
 	guard(rcu)();
 	task = pid_task(pid, PIDTYPE_PID);
-	if (!task)
-		poll_flags = EPOLLIN | EPOLLRDNORM | EPOLLHUP;
-	else if (task->exit_state && !delay_group_leader(task))
+	if (!task) {
 		poll_flags = EPOLLIN | EPOLLRDNORM;
+		/*
+		 * Pre-Android 15 lmkd treats any EPOLLHUP event in mainloop()
+		 * as a dropped control socket, closing data_sock[0] and
+		 * underflowing maxevents to 0 without removing the pidfd.
+		 */
+		if (strcmp(current->comm, "lmkd"))
+			poll_flags |= EPOLLHUP;
+	} else if (task->exit_state && !delay_group_leader(task)) {
+		poll_flags = EPOLLIN | EPOLLRDNORM;
+	}
 
 	return poll_flags;
 }

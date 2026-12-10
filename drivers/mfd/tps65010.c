@@ -693,7 +693,7 @@ int tps65010_set_vbus_draw(unsigned mA)
 	if ((the_tps->chgstatus & TPS_CHG_USB)
 			&& test_and_set_bit(
 				FLAG_VBUS_CHANGED, &the_tps->flags)) {
-		/* gadget drivers call this in_irq() */
+		/* gadget drivers call this in_hardirq() */
 		queue_delayed_work(system_power_efficient_wq, &the_tps->work,
 				   0);
 	}

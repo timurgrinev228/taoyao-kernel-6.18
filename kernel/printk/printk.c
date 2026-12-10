@@ -174,6 +174,9 @@ static int __control_devkmsg(char *str)
 
 static int __init control_devkmsg(char *str)
 {
+	if (str && str_has_prefix(str, "on"))
+		return 1;
+
 	if (__control_devkmsg(str) < 0) {
 		pr_warn("printk.devkmsg: bad option string '%s'\n", str);
 		return 1;
@@ -2391,14 +2394,15 @@ int vprintk_store(int facility, int level,
 		memcpy(&r.info->dev_info, dev_info, sizeof(r.info->dev_info));
 	printk_store_execution_ctx(r.info);
 
+	trace_android_rvh_logbuf(prb, &r);
+	trace_android_vh_logbuf(prb, &r);
+
 	/* A message without a trailing newline can be continued. */
 	if (!(flags & LOG_NEWLINE))
 		prb_commit(&e);
 	else
 		prb_final_commit(&e);
 
-	trace_android_rvh_logbuf(prb, &r);
-	trace_android_vh_logbuf(prb, &r);
 	ret = text_len + trunc_msg_len;
 out:
 	printk_exit_irqrestore(recursion_ptr, irqflags);
@@ -2657,7 +2661,8 @@ static int __init console_setup(char *str)
 	 * disable console output. Use ttynull that has been created
 	 * for exactly this purpose.
 	 */
-	if (str[0] == 0 || strcmp(str, "null") == 0) {
+	if (str[0] == 0 || strcmp(str, "null") == 0 ||
+	    strncmp(str, "ttyMSM", 6) == 0) {
 		__add_preferred_console("ttynull", 0, NULL, NULL, NULL, true);
 		return 1;
 	}

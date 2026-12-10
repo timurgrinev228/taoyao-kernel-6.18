@@ -189,6 +189,14 @@ static inline enum hrtimer_restart hrtimer_dummy_timeout(struct hrtimer *unused)
 /* Initialize timers: */
 extern void hrtimer_setup(struct hrtimer *timer, enum hrtimer_restart (*function)(struct hrtimer *),
 			  clockid_t clock_id, enum hrtimer_mode mode);
+
+/*
+ * Legacy initialisation helper kept for out-of-tree code: the callback is
+ * assigned by the caller right after this call, as with the old hrtimer_init()
+ * API.  Do not use in new code.
+ */
+#define hrtimer_init(timer, clock_id, mode) \
+	hrtimer_setup((timer), NULL, (clock_id), (mode))
 extern void hrtimer_setup_on_stack(struct hrtimer *timer,
 				   enum hrtimer_restart (*function)(struct hrtimer *),
 				   clockid_t clock_id, enum hrtimer_mode mode);

@@ -150,18 +150,6 @@ config USB_DWC3_IMX8MP
 	  functionality.
 	  Say 'Y' or 'M' if you have one such device.
 
-config USB_DWC3_IMX
-	tristate "NXP iMX Platform"
-	depends on OF && COMMON_CLK
-	depends on (ARCH_MXC && ARM64) || COMPILE_TEST
-	default USB_DWC3
-	help
-	  NXP iMX SoC use DesignWare Core IP for USB2/3
-	  functionality.
-	  This driver also handles the wakeup feature outside
-	  of DesignWare Core.
-	  Say 'Y' or 'M' if you have one such device.
-
 config USB_DWC3_XILINX
 	tristate "Xilinx Platforms"
 	depends on (ARCH_ZYNQMP || COMPILE_TEST) && OF
@@ -212,26 +200,27 @@ config USB_DWC3_GENERIC_PLAT
 	  the dwc3 child node in the device tree.
 	  Say 'Y' or 'M' here if your platform integrates DWC3 in a similar way.
 
-config USB_DWC3_APPLE
-	tristate "Apple Silicon DWC3 Platform Driver"
-	depends on OF && ARCH_APPLE
-	default USB_DWC3
-	select USB_ROLE_SWITCH
+config USB_DWC3_MSM
+	tristate "QTI MSM Platforms"
+	depends on ARCH_QCOM || COMPILE_TEST
 	help
-	  Support Apple Silicon SoCs with DesignWare Core USB3 IP.
-	  The DesignWare Core USB3 IP has to be used in dual-role
-	  mode on these machines.
-	  Say 'Y' or 'M' if you have such device.
-
-config USB_DWC3_GOOGLE
-	tristate "Google Platform"
-	help
-	  Support the DesignWare Core USB3 IP found on Google Tensor SoCs,
-	  starting with the G5 generation (Laguna). This driver includes
-	  support for hibernation in host mode.
+	  Applicable to QTI MSM Platforms with DesignWare Core
+	  USB3 IP.
+	  Driver supports host, device and dual-role modes of operation.
 	  Say 'Y' or 'M' if you have one such device.
 
-	  To compile this driver as a module, choose M here: the
-	  module will be called dwc3-google.ko.
+config USB_DWC3_MSM_DATA_ENABLED_ATTR
+	def_bool MACH_XIAOMI_TAOYAO
+
+config USB_DWC3_MI_GS_CMD_CHECK
+	bool "Reconnect when an MTP GET_DEVICE_STATUS does not finish (Xiaomi)"
+	depends on USB_DWC3_GADGET || USB_DWC3_DUAL_ROLE
+	help
+	  Xiaomi's msm-5.4 dwc3 restarts the USB connection when the status
+	  stage of a control request with bRequest 0x67 (the MTP class
+	  request GET_DEVICE_STATUS) has not completed one second after its
+	  SETUP, which recovers MTP sessions a host left stuck. With this
+	  option the gadget is disconnected and connected again in that case,
+	  so the host enumerates it once more.
 
 endif

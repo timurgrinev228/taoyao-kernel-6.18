@@ -466,3 +466,20 @@ EXPORT_SYMBOL_GPL(qcom_cc_probe_by_index);
 
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("QTI Common Clock module");
+
+/*
+ * The 7.3 clock framework dropped the Qualcomm branch retention flags.  The
+ * vendor USB/UFS drivers still call these, so accept the flags and ignore
+ * them: they only affect memory retention during low-power states.
+ */
+int qcom_clk_set_flags(struct clk *clk, unsigned long flags)
+{
+	return 0;
+}
+EXPORT_SYMBOL(qcom_clk_set_flags);
+
+int qcom_clk_get_voltage(struct clk *clk, unsigned long rate)
+{
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL(qcom_clk_get_voltage);

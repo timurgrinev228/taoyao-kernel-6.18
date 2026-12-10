@@ -224,7 +224,7 @@ static inline bool cdev_is_power_actor(struct thermal_cooling_device *cdev)
 
 void thermal_cdev_update(struct thermal_cooling_device *);
 void thermal_cdev_update_nocheck(struct thermal_cooling_device *cdev);
-void __thermal_cdev_update(struct thermal_cooling_device *cdev);
+int __thermal_cdev_update(struct thermal_cooling_device *cdev);
 
 int get_tz_trend(struct thermal_zone_device *tz, const struct thermal_trip *trip);
 
@@ -262,6 +262,16 @@ int thermal_zone_device_set_policy(struct thermal_zone_device *, char *);
 int thermal_build_list_of_policies(char *buf);
 void __thermal_zone_device_update(struct thermal_zone_device *tz,
 				  enum thermal_notify_event event);
+#if defined(CONFIG_THERMAL_OF) && defined(CONFIG_THERMAL_OF_SHARED_SENSOR_ZONES)
+/* thermal_of.c: evaluate the other zones of the sensor of tz (msm-5.4) */
+void thermal_of_zone_update_siblings(struct thermal_zone_device *tz,
+				     enum thermal_notify_event event);
+#else
+static inline void thermal_of_zone_update_siblings(struct thermal_zone_device *tz,
+						   enum thermal_notify_event event)
+{
+}
+#endif
 void thermal_zone_device_critical_reboot(struct thermal_zone_device *tz);
 void thermal_zone_device_critical_shutdown(struct thermal_zone_device *tz);
 void thermal_governor_update_tz(struct thermal_zone_device *tz,

@@ -248,7 +248,7 @@ config SUN50I_IOMMU
 
 config TEGRA_IOMMU_SMMU
 	bool "NVIDIA Tegra SMMU Support"
-	depends on ARCH_TEGRA || COMPILE_TEST
+	depends on ARCH_TEGRA
 	depends on TEGRA_AHB
 	depends on TEGRA_MC
 	select IOMMU_API
@@ -351,6 +351,15 @@ config MTK_IOMMU_V1
 
 	  if unsure, say N here.
 
+config HYPERV_IOMMU
+	bool "Hyper-V IRQ Handling"
+	depends on HYPERV && X86
+	select IOMMU_API
+	default HYPERV
+	help
+	  Stub IOMMU driver to handle IRQs to support Hyper-V Linux
+	  guest and root partitions.
+
 config VIRTIO_IOMMU
 	tristate "Virtio IOMMU driver"
 	depends on VIRTIO
@@ -375,36 +384,53 @@ config SPRD_IOMMU
 
 	  Say Y here if you want to use the multimedia devices listed above.
 
-config VSI_IOMMU
-	tristate "Verisilicon IOMMU Support"
-	depends on (ARCH_ROCKCHIP && ARM64) || COMPILE_TEST
+config PKVM_PVIOMMU
+	tristate "pKVM pvIOMMU driver"
+	depends on ARM64
 	select IOMMU_API
 	help
-	  Support for IOMMUs used by Verisilicon sub-systems like video
-	  decoders or encoder hardware blocks.
+	  Para-virtualised IOMMU driver with pKVM.
 
-	  Say Y here if you want to use this IOMMU in front of these
-	  hardware blocks.
+	  Say Y here if you intend to run this kernel as a guest.
 
-config IOMMU_DEBUG_PAGEALLOC
-	bool "Debug IOMMU mappings against page allocations"
-	depends on DEBUG_PAGEALLOC && IOMMU_API && PAGE_EXTENSION
+config PKVM_PVIOMMU_SELFTEST
+	bool "pKVM pvIOMMU selftest"
+	depends on PKVM_PVIOMMU
 	help
-	  This enables a consistency check between the kernel page allocator and
-	  the IOMMU subsystem. It verifies that pages being allocated or freed
-	  are not currently mapped in any IOMMU domain.
+	  Basic test for PKVM_PVIOMMU
 
-	  This helps detect DMA use-after-free bugs where a driver frees a page
-	  but forgets to unmap it from the IOMMU, potentially allowing a device
-	  to overwrite memory that the kernel has repurposed.
+config IOMMU_IO_PGTABLE_FAST
+	bool "Fast ARMv7/v8 Long Descriptor Format"
+	depends on (ARM || ARM64) && IOMMU_DMA
+	help
+          Enable support for a subset of the ARM long descriptor pagetable
+	  format.  This allocator achieves fast performance by
+	  pre-allocating and pre-populating page table memory up front.
+	  only supports a 32 bit virtual address space.
 
-	  These checks are best-effort and may not detect all problems.
+          This implementation is mainly optimized for use cases where the
+          buffers are small (<= 64K) since it only supports 4K page sizes.
 
-	  Due to performance overhead, this feature is disabled by default.
-	  You must enable "iommu.debug_pagealloc" from the kernel command
-	  line to activate the runtime checks.
+config QCOM_IOMMU_UTIL
+	tristate "Support for qcom additions to the iommu framework"
+	help
+	  QCOM iommu drivers support a general set of functionality in
+	  addition to the functions provided by the iommu framework.
+	  This includes devicetree properties for configuring iommu
+	  groups and iova ranges.
 
-	  If unsure, say N.
+	  Say N here if unsure.
+
+config QCOM_LAZY_MAPPING
+	tristate "Reference counted iommu-mapping support"
+	depends on ION
+	depends on IOMMU_API
+	help
+	  ION buffers may be shared between several software clients.
+	  Reference counting the mapping may simplify coordination between
+	  these clients, and decrease latency by preventing multiple
+	  map/unmaps of the same region.
+
+	  If unsure, say N here.
+
 endif # IOMMU_SUPPORT
-
-source "drivers/iommu/generic_pt/Kconfig"

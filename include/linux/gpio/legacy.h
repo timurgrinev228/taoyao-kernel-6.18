@@ -15,6 +15,16 @@
 
 struct device;
 
+/*
+ * struct gpio - a structure describing a GPIO with configuration
+ * Kept for out-of-tree consumers that still use the legacy integer GPIO API.
+ */
+struct gpio {
+	unsigned	gpio;
+	unsigned long	flags;
+	const char	*label;
+};
+
 /* make these flag values available regardless of GPIO kconfig options */
 #define GPIOF_IN		((1 << 0))
 #define GPIOF_OUT_INIT_LOW	((0 << 0) | (0 << 1))
